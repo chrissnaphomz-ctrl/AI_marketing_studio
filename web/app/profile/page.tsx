@@ -14,7 +14,7 @@ export default async function ProfilePage() {
       <header className="sticky top-0 z-20 border-b border-line bg-background/85 backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-3.5 sm:px-6">
           <Link
-            href="/"
+            href="/properties"
             className="inline-flex items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-foreground"
           >
             <span aria-hidden>←</span>

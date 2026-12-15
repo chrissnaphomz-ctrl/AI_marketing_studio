@@ -50,7 +50,7 @@ export default async function ListingPage({
     <main className="flex-1">
       <header className="border-b border-line">
         <div className="mx-auto flex w-full max-w-[1400px] items-center gap-4 px-6 py-4">
-          <Link href="/" className="text-sm text-muted transition-colors hover:text-foreground">
+          <Link href="/properties" className="text-sm text-muted transition-colors hover:text-foreground">
             ← New search
           </Link>
           <span className="text-line">/</span>
