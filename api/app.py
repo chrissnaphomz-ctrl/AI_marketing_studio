@@ -20,22 +20,8 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import agent, config, dossier, gateway, marketing, mls, research, social, store, video
-from .workspace import router as workspace_router
-from .workspace_content import router as workspace_content_router
-from .workspace_video import router as workspace_video_router
-from .workspace_campaign import router as workspace_campaign_router
-from .workspace_brand import router as workspace_brand_router
-from .workspace_planning import router as workspace_planning_router
-from .workspace_presentations import router as workspace_presentations_router
 
 app = FastAPI(title="AI Marketing Studio API", version="0.1.0")
-app.include_router(workspace_router)
-app.include_router(workspace_content_router)
-app.include_router(workspace_video_router)
-app.include_router(workspace_campaign_router)
-app.include_router(workspace_brand_router)
-app.include_router(workspace_planning_router)
-app.include_router(workspace_presentations_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
