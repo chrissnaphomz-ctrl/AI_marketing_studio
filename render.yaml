@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: ai-marketing-studio-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: AMS_DATA_DIR
+        value: /tmp/ai-marketing-studio
+      - key: REAPI_KEY
+        sync: false
+      - key: REALESTATE_IMAGE_TOKEN
+        sync: false
+      - key: API_TEST_KEY
+        sync: false
+  - type: web
+    name: ai-marketing-studio-web
+    runtime: node
+    plan: free
+    rootDir: web
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: API_EXTERNAL_HOSTNAME
+        fromService:
+          type: web
+          name: ai-marketing-studio-api
+          envVarKey: RENDER_EXTERNAL_HOSTNAME

@@ -1,0 +1,35 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      AMS_DATA_DIR: /var/lib/ai-marketing-studio
+      REAPI_KEY: ${REAPI_KEY}
+      REALESTATE_IMAGE_TOKEN: ${REALESTATE_IMAGE_TOKEN}
+      API_TEST_KEY: ${API_TEST_KEY}
+    ports:
+      - "8000:8000"
+    volumes:
+      - api-data:/var/lib/ai-marketing-studio
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build:
+      context: web
+      args:
+        API_ORIGIN: http://api:8000
+    environment:
+      API_ORIGIN: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  api-data:

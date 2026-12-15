@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+**/__pycache__
+**/*.pyc
+**/node_modules
+web/.next
+data
+image_test/05_photos
+image_test/final_image/*.jpg
+image_test/final_image/*.jpeg
+image_test/final_image/*.png
+image_test/final_image/*.webp
+image_test/final_image/logs/*.json
+Screenshot From *.png

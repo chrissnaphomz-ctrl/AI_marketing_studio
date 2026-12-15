@@ -1,0 +1,41 @@
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Downloaded MLS data — regenerate with test_mls_address.py --out-dir .
+image_test/0*_*.json
+image_test/04_summary.txt
+image_test/05_photos/
+
+# Generated and edited images
+image_test/final_image/*.jpg
+image_test/final_image/*.jpeg
+image_test/final_image/*.png
+image_test/final_image/*.webp
+
+# Platform: downloaded MLS data, SQLite, generated images
+data/
+
+# Node / Next.js
+node_modules/
+web/.next/
+web/out/
+web/.turbo/
+
+# Runtime logs (run history is recorded per run by enhance_images.py)
+image_test/final_image/logs/*.json
+*.log
+
+# Local UI reference captures
+Screenshot From *.png
