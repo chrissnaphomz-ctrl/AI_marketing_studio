@@ -570,7 +570,7 @@ export function templateLayers(
 
   if (family === "noir") {
     if (format === "square") {
-      photo(photos.main, 0.06, 0.06, 0.88, 0.48);
+      photo(photos.main, 0.14, 0.06, 0.72, 0.48);
       t("kicker", 0.5, 0.6, 0.8, 14, { align: "center", uppercase: true, tracking: 5 });
       t("headline", 0.5, 0.635, 0.86, 36, { align: "center", weight: 300, lineHeight: 1.15 });
       t("price", 0.5, 0.745, 0.8, 28, { align: "center", weight: 300 });
@@ -724,24 +724,33 @@ function drawDecor(ctx: CanvasRenderingContext2D, doc: DesignDoc, W: number, H: 
     ctx.restore();
   } else if (doc.family === "geometric") {
     ctx.save();
-    // Solid blocks are the point of this family: a tinted text panel on the
-    // left, an accent tab at its top edge, and hard-corner accents on the
-    // photo side. No gradients, no hairlines.
-    const wide = doc.format === "brochure";
-    const panelW = wide ? 0 : doc.format === "card" ? 0 : doc.format === "flyer" ? 0.44 : 0.47;
-    if (panelW > 0) {
-      ctx.fillStyle = doc.secondary;
-      ctx.fillRect(0, 0, W * panelW, H);
-      ctx.fillStyle = doc.accent;
-      ctx.fillRect(0, 0, W * panelW, Math.max(6, H * 0.011));
-    }
+    // Solid blocks are this family's whole idea: one tinted panel behind the
+    // type column, an accent bar on its edge, hard-corner accents elsewhere.
+    // Each panel is placed against the template's own text column, which is
+    // fixed per format, so it never depends on where a layer has been dragged.
+    ctx.fillStyle = doc.secondary;
+    const panel = (x: number, y: number, w: number, h: number) => {
+      ctx.fillRect(W * x, H * y, W * w, H * h);
+    };
+    ctx.fillStyle = doc.secondary;
+    if (doc.format === "square") panel(0, 0, 0.5, 1);
+    else if (doc.format === "flyer") panel(0, 0, 0.43, 1);
+    else if (doc.format === "card") panel(0, 0, 0.7, 1);
+    else if (doc.format === "brochure") panel(0.56, 0, 0.44, 1);
+    else panel(0, 0.4, 1, 0.6);
+
     ctx.fillStyle = doc.accent;
-    ctx.fillRect(W * 0.845, 0, W * 0.155, H * 0.055);
-    ctx.fillRect(0, H * 0.88, Math.max(4, 0.022 * W), H * 0.12);
-    if (doc.format === "story" || doc.format === "flyer") {
-      ctx.fillStyle = doc.accent;
-      ctx.fillRect(W * (1 - (wide ? 0.06 : 0.07)), H * 0.375, W * 0.06, Math.max(4, H * 0.004));
+    const barW = Math.max(6, W * 0.011);
+    if (doc.format === "square" || doc.format === "flyer" || doc.format === "card") {
+      ctx.fillRect(0, 0, barW, H); // left edge rule
+      ctx.fillRect(W * (doc.format === "card" ? 0.7 : doc.format === "square" ? 0.5 : 0.43), 0, barW * 0.6, H);
+    } else if (doc.format === "brochure") {
+      ctx.fillRect(W * 0.56, 0, barW, H);
+    } else {
+      ctx.fillRect(0, H * 0.4, W, barW * 0.8); // rule under the full-bleed photo
     }
+    ctx.fillRect(W * 0.845, 0, W * 0.155, H * 0.04);
+    ctx.fillRect(0, H * 0.9, Math.max(4, W * 0.02), H * 0.1);
     ctx.restore();
   } else {
     const gradient = ctx.createLinearGradient(0, 0, 0, H);
