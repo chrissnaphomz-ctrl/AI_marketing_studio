@@ -354,19 +354,24 @@ def audit_copy(draft: str, model: str | None = None) -> dict:
         text = text[4:] if text.lower().startswith("json") else text
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError:
-        payload = {}
+    except json.JSONDecodeError as exc:
+        raise GatewayError("Fair housing review returned invalid JSON. Try again.") from exc
 
     edits = payload.get("edits") if isinstance(payload, dict) else None
+    if not isinstance(edits, list):
+        raise GatewayError("Fair housing review returned no valid edits list. Try again.")
     clean_edits: list[dict] = []
     safe_text = draft
-    for item in edits or []:
-        if not isinstance(item, dict):
-            continue
-        original = (item.get("original") or "").strip()
-        replacement = (item.get("replacement") or "").strip()
-        if not original or original not in safe_text:
-            continue  # never rewrite text the model hallucinated
+    for item in edits:
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(key), str) and item[key].strip()
+            for key in ("original", "replacement")
+        ):
+            raise GatewayError("Fair housing review returned an incomplete rewrite. Try again.")
+        original = item["original"].strip()
+        replacement = item["replacement"].strip()
+        if original not in safe_text:
+            raise GatewayError("Fair housing review could not match a flagged passage. Try again.")
         clean_edits.append({
             "original": original,
             "replacement": replacement,

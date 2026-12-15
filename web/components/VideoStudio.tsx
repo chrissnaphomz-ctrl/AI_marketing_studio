@@ -108,7 +108,7 @@ function isReel(result: JobResult | null): result is JobResult & Reel {
 }
 
 export function VideoStudio({ listing }: { listing: ListingDetail }) {
-  const photos = listing.photos;
+  const [photos, setPhotos] = useState(listing.photos);
   const inflight = inflightReelJob(listing);
 
   const [selected, setSelected] = useState<string[]>(() => pickDefault(photos));
@@ -177,7 +177,11 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
       try {
         const fresh = await api.listing(listing.listingId);
         if (cancelled) return;
-        if (fresh.reel) setReel((current) => current ?? fresh.reel);
+        setPhotos(fresh.photos);
+        if (fresh.reel) {
+          const newest = fresh.reel;
+          setReel((current) => !current || newest.createdAt > current.createdAt ? newest : current);
+        }
         const running = inflightReelJob(fresh);
         if (running) {
           setJobId((current) => current ?? running.id);

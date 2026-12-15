@@ -119,7 +119,7 @@ export const api = {
 
   editPhoto(
     photoId: string,
-    body: { prompt: string; preset: string; quality: string },
+    body: { prompt: string; preset?: string; quality: string },
   ) {
     return request<{ jobId: string; status: string }>(
       `/api/photos/${photoId}/edit`,

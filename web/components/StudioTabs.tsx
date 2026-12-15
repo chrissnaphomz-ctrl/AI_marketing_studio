@@ -36,13 +36,13 @@ export function StudioTabs({ listing }: { listing: ListingDetail }) {
         ))}
       </div>
 
-      {tab === "description" ? (
+      <div hidden={tab !== "description"}>
         <DescriptionStudio listing={listing} />
-      ) : tab === "photos" ? (
+      </div>
+      <div hidden={tab !== "photos"}>
         <PhotoStudio listing={listing} />
-      ) : (
-        <VideoStudio listing={listing} />
-      )}
+      </div>
+      {tab === "video" && <VideoStudio listing={listing} />}
     </section>
   );
 }

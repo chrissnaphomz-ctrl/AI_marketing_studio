@@ -121,7 +121,7 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
     try {
       const { jobId } = await api.editPhoto(active.id, {
         prompt: prompt.trim(),
-        preset: prompt.trim() ? preset : preset, // preset always applies when set
+        preset: prompt.trim() ? undefined : preset,
         quality,
       });
       setJobs((prev) => ({

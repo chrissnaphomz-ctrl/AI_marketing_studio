@@ -158,7 +158,7 @@ def plan_reel(view: dict, count: int, copy_text: str = "", model: str | None = N
             [{"role": "system", "content": PLAN_PROMPT}, {"role": "user", "content": user}],
             model=model, temperature=0.8, max_tokens=8000,
         ).strip()
-    except gateway.GatewayError:
+    except (gateway.GatewayError, config.MissingKey, OSError):
         return {**_fallback_plan(view, count), "model": None}
 
     if raw.startswith("```"):
@@ -169,9 +169,11 @@ def plan_reel(view: dict, count: int, copy_text: str = "", model: str | None = N
     except json.JSONDecodeError:
         return {**_fallback_plan(view, count), "model": None}
 
-    scenes_in = payload.get("scenes") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or not isinstance(payload.get("scenes"), list):
+        return {**_fallback_plan(view, count), "model": None}
+
     scenes: list[dict] = []
-    for item in scenes_in or []:
+    for item in payload["scenes"]:
         if not isinstance(item, dict):
             continue
         line = _clean_line(item.get("line"), 8)
