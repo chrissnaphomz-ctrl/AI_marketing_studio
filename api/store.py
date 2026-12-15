@@ -78,7 +78,52 @@ CREATE TABLE IF NOT EXISTS reels (
     created_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reels_listing ON reels(listing_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS agent_searches (
+    id          TEXT PRIMARY KEY,
+    query       TEXT NOT NULL,     -- JSON {name, zip, brokerage}
+    candidates  TEXT NOT NULL,     -- JSON list, in rank order
+    mls_error   TEXT,
+    created_at  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    email              TEXT,
+    phone              TEXT,
+    mls_code           TEXT,
+    mls_codes          TEXT,       -- JSON list
+    brokerage          TEXT,
+    city               TEXT,
+    state              TEXT,
+    zip                TEXT,
+    boards             TEXT,       -- JSON list
+    listing_side_count INTEGER,
+    buyer_side_count   INTEGER,
+    is_current         INTEGER NOT NULL DEFAULT 0,
+    mls                TEXT,       -- JSON portfolio snapshot
+    social             TEXT,       -- JSON presence snapshot
+    dossier            TEXT,       -- JSON cited public-record write-up
+    mls_fetched_at     REAL,
+    social_fetched_at  REAL,
+    dossier_fetched_at REAL,
+    mls_error          TEXT,
+    social_error       TEXT,
+    dossier_error      TEXT,
+    created_at         REAL NOT NULL,
+    updated_at         REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agents_current ON agents(is_current);
 """
+
+# Columns added after the first run. `CREATE TABLE IF NOT EXISTS` does nothing
+# to an existing table, so a new field needs its own ALTER; SQLite cannot add
+# one with `IF NOT EXISTS`, hence the PRAGMA read below.
+MIGRATIONS: list[tuple[str, str]] = [
+    ("agents", "marketing TEXT"),
+    ("agents", "dossier TEXT"),
+    ("agents", "dossier_fetched_at REAL"),
+    ("agents", "dossier_error TEXT"),
+]
 
 
 def _connect() -> sqlite3.Connection:
@@ -93,6 +138,12 @@ def _connect() -> sqlite3.Connection:
 def init() -> None:
     with _lock, _connect() as conn:
         conn.executescript(SCHEMA)
+        for table, column in MIGRATIONS:
+            existing = {
+                row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if column.split()[0] not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
 
 def _rows(sql: str, params: tuple = ()) -> list[dict]:
@@ -240,6 +291,40 @@ def jobs_for_listing(listing_id: str, limit: int = 20) -> list[dict]:
     return rows
 
 
+def running_enrich_job(agent_id: str) -> dict | None:
+    """The agent's in-flight enrichment, if any.
+
+    An `agent_enrich` job has no listing or photo (the agent id is inside
+    `request`), so `jobs_for_listing` cannot find it — which is why a reloaded
+    page used to show "Nothing pulled yet" over a job that was still running,
+    and why two clicks could start two billed Monid runs.
+    """
+    return running_agent_job(agent_id, "agent_enrich")
+
+
+def running_dossier_job(agent_id: str) -> dict | None:
+    """The agent's in-flight dossier, if any. Same reattachment problem."""
+    return running_agent_job(agent_id, "agent_dossier")
+
+
+def running_agent_job(agent_id: str, kind: str) -> dict | None:
+    rows = _rows(
+        "SELECT id, kind, status, request, error, created_at, updated_at FROM jobs "
+        "WHERE kind = ? AND status IN ('queued', 'running') "
+        "ORDER BY created_at DESC",
+        (kind,),
+    )
+    for row in rows:
+        try:
+            request = json.loads(row.get("request") or "{}")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(request, dict) and request.get("agentId") == agent_id:
+            row["request"] = request
+            return row
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # reels
 # --------------------------------------------------------------------------- #
@@ -293,6 +378,155 @@ def listing_disk_dir(listing_id: str) -> Path:
     path = config.LISTINGS_DIR / listing_id
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+# --------------------------------------------------------------------------- #
+# agents
+# --------------------------------------------------------------------------- #
+
+def save_search(search_id: str, query: dict, candidates: list[dict],
+                mls_error: str | None = None) -> None:
+    with _lock, _connect() as conn:
+        # Every search would otherwise sit here forever. A candidate list is
+        # only needed until the person picks one, which is seconds later; the
+        # 404 says "expired", so prune searches nobody came back for.
+        conn.execute("DELETE FROM agent_searches WHERE created_at < ?",
+                     (time.time() - 86400,))
+        conn.execute(
+            "INSERT INTO agent_searches (id, query, candidates, mls_error, created_at) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "candidates=excluded.candidates, mls_error=excluded.mls_error",
+            (search_id, json.dumps(query), json.dumps(candidates), mls_error, time.time()),
+        )
+
+
+def get_search(search_id: str) -> dict | None:
+    rows = _rows("SELECT * FROM agent_searches WHERE id = ?", (search_id,))
+    if not rows:
+        return None
+    row = rows[0]
+    row["query"] = json.loads(row["query"])
+    row["candidates"] = json.loads(row["candidates"])
+    return row
+
+
+def current_agent() -> dict | None:
+    rows = _rows("SELECT * FROM agents WHERE is_current = 1 ORDER BY updated_at DESC LIMIT 1")
+    return _agent_row(rows)
+
+
+def get_agent(agent_id: str) -> dict | None:
+    return _agent_row(_rows("SELECT * FROM agents WHERE id = ?", (agent_id,)))
+
+
+def _agent_row(rows: list[dict]) -> dict | None:
+    if not rows:
+        return None
+    row = rows[0]
+    for key in ("mls_codes", "boards", "mls", "social", "dossier", "marketing"):
+        if row.get(key):
+            try:
+                row[key] = json.loads(row[key])
+            except json.JSONDecodeError:
+                row[key] = None
+    return row
+
+
+def upsert_agent(agent_id: str, identity: dict, *, is_current: bool = True) -> None:
+    """Confirm an agent. Exactly one row is `is_current`, so the previous one is
+    demoted rather than deleted -- "try another" must not destroy the old pick."""
+    now = time.time()
+    with _lock, _connect() as conn:
+        if is_current:
+            conn.execute("UPDATE agents SET is_current = 0 WHERE is_current = 1")
+        conn.execute(
+            "INSERT INTO agents (id, name, email, phone, mls_code, mls_codes, brokerage, "
+            "city, state, zip, boards, listing_side_count, buyer_side_count, is_current, "
+            "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, "
+            "phone=excluded.phone, mls_code=excluded.mls_code, mls_codes=excluded.mls_codes, "
+            "brokerage=excluded.brokerage, city=excluded.city, state=excluded.state, "
+            "zip=excluded.zip, boards=excluded.boards, "
+            "listing_side_count=excluded.listing_side_count, "
+            "buyer_side_count=excluded.buyer_side_count, is_current=excluded.is_current, "
+            "updated_at=excluded.updated_at",
+            (agent_id, identity.get("name"), identity.get("email"), identity.get("phone"),
+             identity.get("mlsCode"), json.dumps(identity.get("mlsCodes") or []),
+             identity.get("brokerage"), identity.get("city"), identity.get("state"),
+             identity.get("zip"), json.dumps(identity.get("boards") or []),
+             identity.get("listingSideCount"), identity.get("buyerSideCount"),
+             1 if is_current else 0, now, now),
+        )
+
+
+def set_agent_mls(agent_id: str, payload: dict | None, error: str | None) -> None:
+    """Record a portfolio snapshot, or the error that stopped one.
+
+    A failed refresh keeps the previous snapshot rather than blanking it: the
+    row already carries `mls_error` and a `mls_fetched_at` that stops advancing,
+    so the UI can show stale-but-real numbers beside the failure. Erasing them
+    would turn a transient MLS outage into "this agent has no closed sales".
+    """
+    now = time.time()
+    with _lock, _connect() as conn:
+        if payload is not None:
+            conn.execute(
+                "UPDATE agents SET mls = ?, mls_error = NULL, mls_fetched_at = ?, "
+                "updated_at = ? WHERE id = ?",
+                (json.dumps(payload), now, now, agent_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE agents SET mls_error = ?, updated_at = ? WHERE id = ?",
+                (error, now, agent_id),
+            )
+
+
+def set_agent_social(agent_id: str, payload: dict | None, error: str | None) -> None:
+    """Same rule as `set_agent_mls`: a failed check never deletes a real one."""
+    now = time.time()
+    with _lock, _connect() as conn:
+        if payload is not None:
+            conn.execute(
+                "UPDATE agents SET social = ?, social_error = NULL, social_fetched_at = ?, "
+                "updated_at = ? WHERE id = ?",
+                (json.dumps(payload), now, now, agent_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE agents SET social_error = ?, updated_at = ? WHERE id = ?",
+                (error, now, agent_id),
+            )
+
+
+def set_agent_marketing(agent_id: str, payload: dict) -> None:
+    with _lock, _connect() as conn:
+        conn.execute(
+            "UPDATE agents SET marketing = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(payload), time.time(), agent_id),
+        )
+
+
+def set_agent_dossier(agent_id: str, payload: dict | None, error: str | None) -> None:
+    """Same rule again: a failed refresh keeps the last good dossier."""
+    now = time.time()
+    with _lock, _connect() as conn:
+        if payload is not None:
+            conn.execute(
+                "UPDATE agents SET dossier = ?, dossier_error = NULL, "
+                "dossier_fetched_at = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(payload), now, now, agent_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE agents SET dossier_error = ?, updated_at = ? WHERE id = ?",
+                (error, now, agent_id),
+            )
+
+
+def clear_agents() -> None:
+    with _lock, _connect() as conn:
+        conn.execute("DELETE FROM agents")
 
 
 def media_url(absolute_path: str) -> str:

@@ -8,6 +8,8 @@ services:
       REAPI_KEY: ${REAPI_KEY}
       REALESTATE_IMAGE_TOKEN: ${REALESTATE_IMAGE_TOKEN}
       API_TEST_KEY: ${API_TEST_KEY}
+      MONID_API_KEY: ${MONID_API_KEY}
+      SEARXNG_URL: http://searxng:8080
     ports:
       - "8000:8000"
     volumes:
@@ -17,6 +19,16 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    depends_on:
+      searxng:
+        condition: service_started
+
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
 
   web:
     build:

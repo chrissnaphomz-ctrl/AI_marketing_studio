@@ -36,6 +36,12 @@ body {
   color: var(--foreground);
 }
 
+html {
+  /* Anchored sections scroll below the sticky profile header instead of under
+     it. Matches the header's height plus its gap. */
+  scroll-padding-top: 76px;
+}
+
 body {
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;

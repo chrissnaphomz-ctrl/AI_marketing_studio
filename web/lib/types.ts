@@ -145,6 +145,8 @@ export type JobResult = {
   idx?: number;
   stage?: string;
   progress?: number;
+  /** Set by `agent_enrich` jobs only: the profile as it stands when the job ends. */
+  agent?: AgentPayload | null;
 } & Partial<Reel>;
 
 export type Job = {
@@ -164,4 +166,132 @@ export type RecentListing = {
   headline: string | null;
   created_at: number;
   thumb: string | null;
+};
+
+// ---------------------------------------------------------------------------
+// Agent profile
+// ---------------------------------------------------------------------------
+
+export type AgentCandidate = {
+  name: string;
+  mlsCode: string;
+  mlsCodes: string[];
+  boards: string[];
+  listingSideCount: number;
+  buyerSideCount: number;
+  brokerage: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  phone: string | null;
+  score: number;
+};
+
+export type AgentPortfolio = {
+  matchedKey: "email" | "mls_code" | "phone" | null;
+  counts: { seller: number | null; buyer: number | null } | null;
+  /** Sides whose count is a lower bound (sampled, not a headline figure). */
+  floors?: Array<"seller" | "buyer">;
+  stats: {
+    medianSoldPrice: number | null;
+    priceRange: [number, number] | null;
+    medianDom: number | null;
+    sampleSize: number;
+  };
+  recentClosings: Array<{
+    address: string;
+    city: string;
+    state?: string | null;
+    soldPrice: number | null;
+    soldDate: string | null;
+    beds: number | null;
+    baths: number | null;
+    sqft: number | null;
+    side: "seller" | "buyer";
+  }>;
+  agentNames: string[];
+  boards: string[];
+  warnings: string[];
+  callsMade: number;
+};
+
+/** Every field is `null` when the source was NOT CHECKED — never 0/"none". */
+export type AgentSocial = {
+  website: string | null;
+  websiteKind: "personal" | "profile" | null;
+  instagramHandle: string | null;
+  instagramFollowers: number | null;
+  instagramPosts30d: number | null;
+  instagramPosts30dIsFloor: boolean | null;
+  instagramEngagementRate: number | null;
+  instagramLastPostAt: string | null;
+  tiktokHandle: string | null;
+  tiktokFollowers: number | null;
+  facebookUrl: string | null;
+  facebookFollowers: number | null;
+  linkedinUrl: string | null;
+  activeAdCount: number | null;
+  adLinks: string[];
+  failures: Array<{ source: string; reason: string }>;
+  notes?: Record<string, string>;
+  references?: Array<{
+    title: string;
+    url: string;
+    host: string;
+    kind: string;
+    snippet: string;
+    sources: string[];
+  }>;
+};
+
+/**
+ * The cited public-record write-up. `answer` is Markdown whose [S1] markers
+ * are already links; `sources` is what those markers point at.
+ *
+ * `failed` and `unattributed` are the honesty fields: a page that could not be
+ * read, and a page that named the agent but nothing else about them (a
+ * namesake). Neither is an absence of record, and the UI says so.
+ */
+export type AgentDossier = {
+  answer: string;
+  sources: Array<{
+    id: string;
+    url: string;
+    title: string;
+    host: string;
+    publishedAt: string | null;
+  }>;
+  queries: string[];
+  searched: number;
+  read: number;
+  fetched: number;
+  failed: Array<{ url: string; reason: string }>;
+  unattributed: Array<{ url: string; title: string }>;
+  model: string;
+};
+
+export type AgentPayload = {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  mlsCode: string | null;
+  mlsCodes: string[];
+  brokerage: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  boards: string[];
+  listingSideCount: number | null;
+  buyerSideCount: number | null;
+  portfolio: AgentPortfolio | null;
+  social: AgentSocial | null;
+  dossier: AgentDossier | null;
+  mlsFetchedAt: number | null;
+  socialFetchedAt: number | null;
+  dossierFetchedAt: number | null;
+  mlsError: string | null;
+  socialError: string | null;
+  dossierError: string | null;
+  isCurrent: boolean;
 };

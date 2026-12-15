@@ -2,3 +2,5 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 pillow>=10.0
 python-multipart>=0.0.9
+mcp>=2.3,<3
+mcp-server-fetch>=2026.12.11,<2027

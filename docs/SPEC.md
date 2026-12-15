@@ -20,10 +20,13 @@ requirements are **not** specified here.
 
 In scope: command-line data acquisition, photo download, image editing, artifacts
 for inspection. The application server and UI now exist in `api/` and `web/`
-(see `PLATFORM.md`) and add listing copy and video reels; this section still
-describes the script stage, which remains the recorded evidence base.
+(see `PLATFORM.md`) and add listing copy, video reels, and an agent profile
+(FR-9); this section still describes the script stage, which remains the recorded
+evidence base.
 
-Out of scope / not started: authentication, billing, batch jobs, deployment.
+Out of scope / not started: authentication, billing, batch jobs, deployment. The
+agent profile inherits that boundary — it stores one profile per deployment and
+is not multi-tenant.
 
 ## 3. Inputs
 
@@ -214,6 +217,184 @@ under `data/listings/10679227811/reels/`, carrying
 `model: openai/gpt-6.1-sol` — working artifacts under the gitignored `data/`, not
 fixtures.
 
+### FR-9 Agent profile — Implemented, verified for the three data paths; several UI and error branches untested
+
+The agent using the Studio identifies themselves so copy and reels carry their
+name rather than the listing's. A name plus optional ZIP and brokerage is matched
+against the MLS, one candidate is confirmed, and a background job then fetches
+that agent's closed sales and online presence. Modules: `api/agent.py` (resolver
+and portfolio), `api/monid.py` (broker transport), `api/social.py` (presence);
+routes in `api/app.py`; `agents` and `agent_searches` tables in `api/store.py`;
+UI at `web/app/profile/page.tsx` and `web/components/AgentProfile.tsx`.
+
+**Two MLS surfaces, permanently (ADR-005).** Name search is `POST
+/v3/MLSSearch` — `listing_agent_name` / `selling_agent_name` exist only there,
+and v2 has no agent-name filter at all. The portfolio is `POST /v2/MLSSearch` —
+`sold_date_min` is on v3's `UNSUPPORTED_FILTER` list and answers 400 there, while
+v2 documents and serves it. This is a forced split, not a migration in progress.
+
+**Search.** `POST /api/agents/search` accepts `{name, zip?, brokerage?}` and
+requires at least two name tokens (fewer is a `422` before any call). `zip` is a
+ranking hint, not a filter, and it is not sent to the vendor at all: v3's
+`address` filters the *property's* address, and measured 2026-12-15 with
+`"Kristie Bryant"` it cut the result count 1261 → 27 and the row sample 12 people
+→ 2 while leaving `warnings[].matches` at 16 either way — no candidate gained,
+the office data lost. A distant ZIP (`90210`) answered `400 WRONG_ROLE`, so half
+the agent's listings disappeared from a search the page says only ranks by ZIP.
+`mlsError` in the reply names a side of the deal that failed; the partial list is
+still returned and the UI labels it. Candidates come
+from v3's `warnings[].matches[]` — a ready-made disambiguation list that includes
+deliberate near-misses — and from `data[]` only when no warnings block exists,
+which is what an unambiguous name produces. The `data[]` rows are filtered by
+name before becoming candidates: measured 2026-12-15, `listing_agent_name:
+"Dana Whitfield"` — a name on no record — returned 6 rows owned by Janet Starr,
+so an unfiltered fallback would have offered a stranger as a confirmable
+profile. A row survives only when its name scores >= 0.35 against what was
+typed, which keeps exact, middle-name and one-letter-typo matches. Each
+candidate carries `name`,
+`mlsCode`, `mlsCodes`, `boards`, `listingSideCount`, `buyerSideCount`,
+`brokerage`, `city`, `state`, `zip`, `phone`, `email` and a `score`. Brokerage,
+location and email are filled from a `ROW_SAMPLE = 100` row page rather than one
+call per candidate — v3's agent object carries `emails[]` while `warnings[]
+.matches` does not, and email is the portfolio's strongest key, so dropping it
+made every profile fall back to the MLS code. Up to `MAX_FALLBACK = 4`
+candidates whose rows carried no office get one small
+lookup each. A v3 400 — single token, wrong agent role, no matching name — is an
+answer, not a failure, so it is passed through as a `422` with the vendor's
+message rather than retried.
+
+**Confirm.** `POST /api/agents/confirm` takes `{searchId, index}`. The candidate
+is read back from the stored search, never accepted from the client, so a caller
+cannot hand the server an identity it was never offered. An unknown or expired
+`searchId` is `404`; an out-of-range index is `422`. The chosen row becomes
+`is_current = 1` and a previously confirmed row is demoted, not deleted. `GET
+/api/agents/current` returns `{agent: AgentPayload | null, job: {...} | null}`
+— `job` names an enrichment still queued or running, which is how the page
+reattaches after a reload; that job carries no listing or photo id, so nothing
+else can locate it. `DELETE
+/api/agents/current` forgets every profile and returns `{ok: true}`.
+
+**Enrich.** `POST /api/agents/{agent_id}/enrich` with optional
+`{sources: ["mls","social"]}` (duplicates collapsed, an unrecognised name is a
+`422` rather than widening to both halves — a typo in a social-only refresh must
+not spend MLS calls, default both) queues a `kind="agent_enrich"` job and returns
+`{jobId, status}`. An
+unknown agent id is `404`. The MLS half takes about 5 s; the Monid half measured
+25–57 s across three live passes; presence runs at most 3 sources in flight. A
+request that arrives while the same profile's enrichment is still in flight
+joins that job (`{"jobId": <the running one>, "reused": true}`) rather than
+starting a second — measured, two clicks used to fire two billed Monid runs — and
+a request for a *different* source set is a `409`. Each
+half is written to the profile the moment it finishes and records its own
+`mlsError` / `socialError`, and the job
+still ends `done` as long as one half succeeded — only a double failure marks the
+job `failed`. The UI polls `GET /api/jobs/{id}` every 3 s. Every job body runs
+through one spawn wrapper that settles the job `failed` if anything escapes it,
+including a `BaseException` the runner's own handler cannot catch; a missing
+credential surfaces as `config.MissingKey` (a `RuntimeError`) rather than the
+loader's `SystemExit`, so a deployment without `MONID_API_KEY` reports a
+presence failure instead of leaving a job stuck `running` forever.
+
+**Portfolio output.** `portfolio()` returns `matchedKey`, `counts`, `stats`,
+`recentClosings`, `agentNames`, `boards`, `warnings`, `callsMade`, `floors`. Key
+fallback per side is `*_agent_email` → `*_agent_mls_code` → `*_agent_phone`,
+strongest first, and `matchedKey` records which one hit; the email comes from the
+`ROW_SAMPLE` row page, because `warnings[].matches` does not carry one. The window
+is `PORTFOLIO_MONTHS = 24` via `sold_date_min`, leases are excluded, and the whole
+fetch stays inside `MAX_CALLS = 15`. Counts come from v2's `resultCount` in count
+mode. `counts` is `{seller: int|null, buyer: int|null}` — a side is `null` when
+the call cap was reached before that side was counted, which is *unknown*, not
+zero. `floors` names the sides whose figure came from the sample instead of a
+headline count: a real number, but a lower bound. The UI appends `+` when either
+side is null or listed in `floors`, because a sampled side is legitimately `0`
+sometimes and the value alone cannot tell the two apart. `matchedKey: null` has
+four causes — a confirmed empty record, a shared phone line whose results were
+discarded, a call cap that stopped the search, and a key the search never reached
+— and each renders with the backend's own reason and the full `warnings` list,
+never "0 closings". `stats` carries
+`medianSoldPrice`, `priceRange`, `medianDom` and `sampleSize` against
+`SAMPLE_SIZE = 50`; `recentClosings` is capped at `MAX_CLOSINGS = 20`.
+
+**Presence output.** `social.presence()` returns `website`, `websiteKind`
+(`personal` | `profile`), `instagramHandle` / `instagramFollowers` /
+`instagramPosts30d` / `instagramPosts30dIsFloor` / `instagramEngagementRate` /
+`instagramLastPostAt`, `tiktokHandle` / `tiktokFollowers`, `facebookUrl` /
+`facebookFollowers`, `linkedinUrl`, `activeAdCount`, `adLinks`, `failures` and
+`notes`. **A field is `null` when its source was not checked**, which is not `0`;
+the UI prints the `notes` reason — "Not checked", "Not found", "Couldn't check" —
+for `null` and a real zero for `0`. `activeAdCount` follows that rule strictly:
+only the actor's own `ADS_NOT_FOUND` item, or a list of real ad items, is an
+answer. A null output, an empty list or a non-list body says nothing was read,
+so it is a recorded `failures[]` entry with the note "Couldn't check" rather
+than a "0 active" the rep would read as "this agent runs no ads". A handle is
+only accepted when it plausibly names the agent, and association and directory
+hosts (HAR, ABOR, ACTRIS, ZoomInfo and similar) are blocked outright after one
+early run attributed the Houston Association of REALTORS' own accounts to an
+Austin agent. Fetching is SSRF-guarded (resolved-address check, redirects followed
+by hand, max 5), with a 15 s timeout and a 2 MB HTML cap. Discovery is the cheap
+route only: `discover_handles()` searches the web for the agent's own site and
+reads whatever it links to, plus identity-cross-checked searches for Instagram,
+TikTok and Facebook. Monid/context.dev is always queried; when
+the self-hosted SearXNG MCP tool is queried in parallel and URL-deduplicated
+into the same candidate set. LinkedIn prefers Monid's
+structured actor and uses the verified web search as a fallback.
+An exact full name, a name-bearing handle and professional/brokerage/location
+context can attribute a result without a phone in the snippet; a matching phone
+remains decisive when present. The paid
+people-enrichment lookup that would find a handle from a bare name (PDL, Apollo)
+is the designed swap point inside that function and is **not** built. A missing
+handle is explained in `notes` rather than left as a bare `null` — "Not found",
+"Couldn't check" and "Not confirmed" are three different answers the UI shows
+verbatim.
+
+**Where the profile is used.** The reel footer takes the confirmed agent's name
+(`.strip()`ed, so whitespace falls through), then the listing's MLS agent, then
+the office, then the literal `Listing` — `Snappy · <name>`. `write_description()`
+receives the confirmed row and adds at most three facts — name, brokerage, and a
+service area taken from the cities in the portfolio's recent closings — plus an
+explicit ban on experience, awards, rankings, production figures, testimonials
+and any byline or contact block. Copy is agent-aware but not agent-branded. The
+Studio home page shows an "Acting as" line linking to `/profile`, or an invitation
+to set one up.
+
+**Not built (deliberate, see `docs/PLAN-agent-profile.md` §15).** No
+authentication — one profile per deployment, and the last confirmed one wins. No
+multi-tenant storage. No licence number: it is not in the MLS feed, and the only
+catalog route to it is a paid Zillow snapshot that is not built. No PDF export.
+
+**Evidence.** Live against the shared key: v3 name search for
+`{name: "Kristie Bryant", zip: "78704", brokerage: "Best of Austin Living"}`
+returned 12 ranked candidates with the right person first (MLS code `672199`,
+score 1.3), the same agent's other three MLS codes next, `Christie Bryant` at
+0.35, and seven near-misses at 0.15 behind; v3 answered `recordCount 0`,
+`resultCount 133`. The v2 portfolio job recorded `matchedKey: "mls_code"`,
+`counts {seller: 26, buyer: 11}`, `stats {medianSoldPrice: 665000, priceRange:
+[225000, 2499000], medianDom: 78, sampleSize: 34}`, 20 recent closings through
+2025-10-02, `boards ["TXAUSTIN","TXSABOR"]`, `callsMade: 4` — which confirms
+`sold_date_min`, `exclude` and `resultCount` all work on the live v2 feed. Monid
+presence ran live and paid, leaving request/output pairs in the paid-call log for
+five distinct endpoints; three measured passes took 25 s, 33 s and 57 s for five
+calls each. The final replay for Kristie Bryant found her brokerage profile page as
+`website` and left every social handle `null` with no failures. The route error
+matrix was exercised on a local instance:
+`422` for a single-token name and a bad ZIP, `404` for an unknown `searchId`,
+`404` for `/enrich` on an unknown id, `200` on `DELETE`, then search → confirm →
+enrich → job all `200`. A live `write_description()` run against listing
+`10679227811` with the confirmed profile returned a draft with no byline, no
+brokerage mention and no invented credentials; `audit_copy` made 0 edits.
+Boot against an empty database creates both new tables.
+
+**Untested.** The Monid
+`COMPLETED` + `providerResponse.httpStatus: 404` "not found, not a failure" path
+and the `status: "BLOCKED"` under HTTP 200 path (both implemented and stub-tested,
+neither recorded from a live run). The v3 `sold_date_min` → `400
+UNSUPPORTED_FILTER` answer itself, which is asserted from the vendor's error
+catalog and was never probed. `MLS_PLAN_REQUIRED` / `AUTH_SCOPE_UNAUTHORIZED`,
+also only via mocks. The reel footer and the copy agent block with a confirmed
+profile are wired but no post-change reel render is recorded. `/profile` at
+390 px was not measured. `MONID_API_KEY` is declared in `render.yaml` and
+`docker-compose.yml`, but no deploy has been run with it provisioned.
+
 ## 5. Command contracts
 
 Authoritative flag list is each script's `--help`. Contract details that are not
@@ -260,10 +441,29 @@ printed. A single repo-root `.env` therefore serves both scripts.
 
 | Variable | Consumer | Purpose |
 | --- | --- | --- |
-| `REAPI_KEY` | MLS script | `x-api-key` for both MLS endpoints |
+| `REAPI_KEY` | MLS script, `api/mls.py`, `api/agent.py` | `x-api-key` for both MLS endpoints — v2 for the platform and the portfolio, v3 for the agent name search |
 | `REALESTATE_IMAGE_TOKEN` | MLS script | Bearer token for the photo CDN (distinct credential) |
-| `API_TEST_KEY` | Image script | `Authorization: Bearer` for the `api.freeaiapikey.com` gateway (`gpt-image-2`) |
+| `API_TEST_KEY` | Image script, `api/gateway.py` | `Authorization: Bearer` for the `api.freeaiapikey.com` gateway (`gpt-image-2` and the text models) |
 | `SNAPHOMZ_API_KEY_IMAGE` | none | Unused since the 2026-12-05 rewrite; was `x-goog-api-key` for Gemini |
+| `MONID_API_KEY` | `api/monid.py` | Bearer token for `api.monid.ai`; billed per run. Required for the agent presence half only |
+| `SEARXNG_URL` | `api/mcp_web.py` | Free self-hosted metasearch used through MCP; defaults to `http://127.0.0.1:8888` |
+| `MONID_BASE_URL` | `api/config.py` | Optional. Defaults to `https://api.monid.ai`. Not a secret |
+| `AMS_PAID_LOG_DIR` | `api/config.py` | Optional. Where each paid Monid call's request and output is written; defaults to `data/paid-calls/` |
+| `AMS_AGENT_TIMEOUT` | `api/config.py` | Optional, default 180. Read into `MONID_TIMEOUT_S`, which `monid.run` uses as the default poll deadline (`max_wait`) for one billed call |
+
+`api/config.py` imports the same `env_config` helper, so the platform and the
+scripts share one precedence rule.
+
+**MCP research.** `POST /api/research` accepts a query and lets the configured
+Claude model select tools over at most `AMS_RESEARCH_MAX_STEPS` iterations.
+The default catalog is `search.web_search` (self-hosted SearXNG) plus
+`fetch.fetch` (official MCP Fetch server over stdio). Search snippets cannot be
+cited as evidence: the loop requires fetched pages, compares at least two when
+possible, merges paginated chunks of the same URL, and performs a separate
+citation-audit model pass. Only source IDs backed by fetched URLs are converted
+to links. Tool/page content is explicitly treated as untrusted against prompt
+injection. `AMS_MCP_SERVERS` can add operator-trusted stdio or Streamable HTTP
+servers without code changes.
 
 ## 7. Data contracts
 
@@ -356,6 +556,17 @@ original while `_03` and `_05` cut from their edits.
 | Reel render fails (no `ffmpeg`, missing photo file, `ffmpeg` non-zero exit) | Job goes `failed` with `error`; `VideoError` carries the last six lines of `ffmpeg`'s stderr, and the stored message is capped at 500 characters |
 | Reel plan fails (gateway error, non-JSON reply) | Not a failure: `_fallback_plan` supplies deterministic scenes and the payload's `model` is `null` |
 | Photo has no readable file when the listing payload is built | `cutUrl: null`, `graphic: true` — the photo stays in `photos[]`, and a reel that selects it fails the job rather than rendering a placeholder |
+| Agent search with fewer than two name tokens | `422` with "enter the agent's first and last name"; no MLS call is made |
+| Agent search answered by a v3 `400` (unknown name, wrong agent role) | `422` carrying the vendor's message verbatim — a 400 from v3 is an answer, not a failure, and is not retried |
+| Agent confirm with an unknown or expired `searchId` | `404`; an out-of-range candidate index is `422` |
+| Agent `/enrich` on an unknown id | `404` before any job is queued |
+| One enrichment half fails | Recorded on the profile as `mlsError` or `socialError`; the other half is kept and the job ends `done` |
+| Both enrichment halves fail | Job goes `failed` with both messages, because one combined message cannot say which half is stale |
+| Monid HTTP 402, or a `200` run carrying `status: "BLOCKED"` | Surfaces as a billing/funds message (`MonidFundsError`), not a retry loop |
+| Monid run `COMPLETED` with `providerResponse.httpStatus: 404` | "Not found", not a failure — the source answered and had nothing |
+| Monid failure while fetching presence | `failures[]` entry with source and reason; the profile keeps every `null` for what was not checked |
+| Portfolio call cap reached before a side was counted | That side's count is `null`, not `0`; the UI renders the total as a floor with a trailing `+` |
+| No closed sale matched any identifier | `matchedKey: null` and the mismatch sentence, never "0 closings" |
 
 ## 9. Output artifacts
 
@@ -371,12 +582,17 @@ original while `_03` and `_05` cut from their edits.
 | `final_image/logs/run_<timestamp>.json` | Per-run log |
 | `data/listings/<id>/reels/<reel_id>.mp4` | Rendered reel (H.264 + AAC) |
 | `data/listings/<id>/reels/<reel_id>.jpg` | Poster frame of that reel |
+| `data/paid-calls/<timestamp>-<provider>-<endpoint>-{request,output}.json` | One pair per billed Monid call, written before the run and after it returns; best-effort, so a write failure never breaks the call |
 
 ## 10. Non-functional notes
 
 - MLS script is standard library only; image script requires `requests`.
 - Editing is sequential and blocking: one HTTP request per photo, 120 s default.
 - Reel rendering shells out to the system `ffmpeg`; five scenes measured at 22-24 s.
+- Agent enrichment is bounded by construction: `MAX_CALLS = 15` MLS calls per
+  portfolio, one 100-row page for candidate offices plus at most four office
+  lookups, and at most 3 concurrent presence sources. Monid calls are billed, so
+  every one writes its request and output to `AMS_PAID_LOG_DIR` before and after.
 - No concurrency, retries for MLS calls, caching, or resumability.
 - No tests, linter, or packaging configuration exists.
 
@@ -400,6 +616,14 @@ python3 image_test/test_mls_address.py --address "<real address>" \
 | `gpt-image-2` editing | Implemented, verified — 1 image, 745 s incl. two connection retries |
 | Video reel | Implemented, verified — 5 scenes, 16.1 s of 1080x1920 MP4 in 22-24 s; all three formats rendered through the job API (`vertical` 1080x1920 16.1 s, `landscape` 1920x1080 9.8 s, `square` 1080x1080); `ffprobe` confirms H.264 + AAC; plan fallback exercised |
 | Photo `cutUrl` / `graphic` fields | Implemented, verified on `10679227811` — 1 of 20 flagged graphic, one swatch-board edit cut from its original, detail request ~1 s cold |
+| Agent name search (v3) | Implemented, verified live — 12 ranked candidates for "Kristie Bryant" + ZIP, right person first at MLS code `672199`; `resultCount 133` against `recordCount 0` |
+| Agent portfolio (v2) | Implemented, verified live — `matchedKey "mls_code"`, 26 seller / 11 buyer, median $665,000 over 34 sales, 20 closings, 4 calls |
+| Agent presence (Monid) | Implemented, verified live and paid — request/output pairs logged for five endpoints, three passes measured at 25 s, 33 s and 57 s; the run that attributed HAR's own accounts to an Austin agent found and fixed the association-host gap |
+| Agent `data[]` fallback for an unambiguous name | Implemented, verified live — `"Dana Whitfield"` (on no record) returns 6 rows owned by Janet Starr, now filtered out by name; `"Marcus Delgado"` returns the typo's real `Marcos Delgado` hits through the same path |
+| Monid `COMPLETED` + `httpStatus: 404`, and `BLOCKED` under `200` | Implemented and stub-tested; no live record |
+| v3 rejecting `sold_date_min` with `400 UNSUPPORTED_FILTER` | Assumed from the vendor error catalog; never probed |
+| Agent profile UI | Implemented and loaded (`GET /profile 200`); the 3 s job poll, the "Not checked" and floor-count renders, and 390 px width are unmeasured |
+| Reel footer and copy with a confirmed profile | Wired in `app.py` / `gateway.py`; the copy path was run live against `10679227811` (no byline, no brokerage, `audit_copy` 0 edits); no post-change reel render is recorded |
 | Image response parsing, retry/abort paths | Parsing verified; abort-on-timeout still unexercised |
 | UI / application | Implemented, verified in a headless browser — all three tabs render without console errors, the reel plays and is adopted at its own format/aspect, Download MP4 fires a real download named `<reel_id>.mp4`, Copy caption writes the caption to the clipboard, range requests answer `206` through the Next rewrite, and 390 px width has no horizontal scroll |
 
@@ -417,12 +641,24 @@ python3 image_test/test_mls_address.py --address "<real address>" \
    per-listing path when both succeed?
 5. Should gitignored sample artifacts and run logs be archived elsewhere before any
    cleanup? They are preserved on disk but not in version control.
+6. Should presence read a price before spending? `monid.inspect()` is free and
+   exists, but no shipping path calls it — the agent profile pays without first
+   asking what the call costs. Wiring it is a small change and would also give a
+   measured poll deadline instead of the constant `AMS_AGENT_TIMEOUT`.
+7. Should handle discovery be upgraded to a paid people-enrichment lookup? The
+   seam exists (`discover_handles()`), and the cheap route finds a handle only
+   when the agent's own site links it or a phone number confirms the account. PDL
+   at $0.28 per call is roughly 300× an Instagram profile scrape and was never
+   probed against real agents.
 
 ## 14. Related documents
 
 - [README.md](../README.md) — overview and quick start
 - [PLATFORM.md](../PLATFORM.md) — the `api/` + `web/` platform: endpoints, reel renderer, run instructions
-- [docs/DECISIONS.md](DECISIONS.md) — decision records
+- [docs/DECISIONS.md](DECISIONS.md) — decision records; ADR-005 is the permanent
+  v2/v3 split behind FR-9
+- [docs/PLAN-agent-profile.md](PLAN-agent-profile.md) — the agent profile's design
+  record, including the spend rules and §15's deliberate exclusions
 - [CLAUDE.md](../CLAUDE.md) — operational notes for Claude Code
 - [claude/doc/image_download_101.md](../claude/doc/image_download_101.md) — CDN authentication, verified empirically
 - [claude/context/](../claude/context/) — captured vendor API docs

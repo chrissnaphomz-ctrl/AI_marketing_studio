@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
-import type { RecentListing } from "@/lib/types";
+import type { AgentPayload, RecentListing } from "@/lib/types";
 
 const EXAMPLES = [
   "2303 East Side Dr, Austin, TX 78704",
@@ -16,12 +17,18 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentListing[]>([]);
+  const [acting, setActing] = useState<AgentPayload | null>(null);
 
   useEffect(() => {
     api
       .recent()
       .then((r) => setRecent(r.listings))
       .catch(() => setRecent([]));
+    // Additive: an unset or unreachable profile must not block the address flow.
+    api
+      .currentAgent()
+      .then((r) => setActing(r.agent))
+      .catch(() => setActing(null));
   }, []);
 
   async function submit(event: React.FormEvent) {
@@ -92,6 +99,33 @@ export default function Home() {
             {error}
           </div>
         )}
+
+        {/* Wraps rather than shrinking: at 390 a long brokerage used to squeeze
+            "Acting as" and the name onto two lines each, mid-phrase. */}
+        <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
+          {acting ? (
+            <>
+              <span className="min-w-0">
+                <span className="text-muted">Acting as </span>
+                {acting.name}
+                {acting.brokerage && (
+                  <span className="text-muted"> · {acting.brokerage}</span>
+                )}
+              </span>
+              <Link
+                href="/profile"
+                className="shrink-0 text-accentsoft hover:underline"
+              >
+                change
+              </Link>
+            </>
+          ) : (
+            <Link href="/profile" className="text-muted hover:text-foreground">
+              Set up your agent profile → copy and reels get your name, not the
+              listing agent&apos;s.
+            </Link>
+          )}
+        </div>
 
         <div className="mt-4 flex flex-wrap gap-2 text-xs">
           <span className="text-muted">Try:</span>

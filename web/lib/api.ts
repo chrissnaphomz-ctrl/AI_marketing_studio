@@ -1,11 +1,12 @@
 import type {
+  AgentCandidate,
+  AgentPayload,
   CopyResult,
   Job,
   ListingDetail,
   RecentListing,
   Reel,
 } from "./types";
-
 // In the browser, relative URLs hit the Next rewrites. On the server (server
 // components render in Node) fetch requires an absolute URL, so talk to the
 // Python service directly — same process the rewrite points at.
@@ -35,7 +36,7 @@ function isProxyFailure(status: number, parsed: boolean): boolean {
   return status >= 500 && !parsed;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     let response: Response;
     try {
@@ -149,6 +150,56 @@ export const api = {
       `/api/jobs/${jobId}/reset`,
       { method: "POST" },
     );
+  },
+
+  // --- agent profile ------------------------------------------------------
+
+  searchAgent(body: { name: string; zip?: string; brokerage?: string }) {
+    return request<{
+      searchId: string;
+      candidates: AgentCandidate[];
+      mlsError: string | null;
+    }>("/api/agents/search", { method: "POST", body: JSON.stringify(body) });
+  },
+
+  confirmAgent(searchId: string, index: number) {
+    return request<{ agentId: string; agent: AgentPayload }>(
+      "/api/agents/confirm",
+      { method: "POST", body: JSON.stringify({ searchId, index }) },
+    );
+  },
+
+  currentAgent() {
+    return request<{
+      agent: AgentPayload | null;
+      /** A still-running enrichment, so the page can reattach after a reload. */
+      job?: { jobId: string; status: string; sources: string[] } | null;
+      /** Same, for the public-record dossier. */
+      dossierJob?: { jobId: string; status: string } | null;
+    }>("/api/agents/current");
+  },
+
+  makeDossier(agentId: string, refresh = false) {
+    return request<{
+      jobId: string | null;
+      status: string;
+      cached?: boolean;
+      reused?: boolean;
+    }>(`/api/agents/${agentId}/dossier`, {
+      method: "POST",
+      body: JSON.stringify({ refresh }),
+    });
+  },
+
+  enrichAgent(agentId: string, sources = ["mls", "social"]) {
+    return request<{ jobId: string; status: string }>(
+      `/api/agents/${agentId}/enrich`,
+      { method: "POST", body: JSON.stringify({ sources }) },
+    );
+  },
+
+  clearAgent() {
+    return request<{ ok: boolean }>("/api/agents/current", { method: "DELETE" });
   },
 };
 

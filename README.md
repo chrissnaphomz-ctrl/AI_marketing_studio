@@ -2,6 +2,10 @@
 
 A tool that turns an MLS listing — given as a `listing_id` or a street `address` — into a complete listing dataset, its photo set, marketing-oriented edited images, and a short video reel cut from the photos.
 
+The API also includes a keyless, self-hosted MCP research path: SearXNG for
+metasearch, the official MCP Fetch server for readable page extraction, and a
+Claude-directed search/read/compare loop that returns linked source citations.
+
 It is being built from two reference products: the "Studio" flow at `https://snappy-agents-ten.vercel.app/#/studio` and the image generation service at `https://gen.trysnaphomz.com/`.
 
 **Status: early prototype.** The MLS data pipeline, photo download, image editing and video reel rendering all work; the MLS and edit paths are verified against live data, and the reel renderer against a real listing's downloaded photos. The platform lives in `api/` (FastAPI + SQLite) and `web/` (Next.js); [PLATFORM.md](PLATFORM.md) has the run instructions and the scripts under `image_test/` remain the reference for the MLS and edit contracts.
@@ -44,6 +48,8 @@ Credentials come from the process environment or `.env` files. Both scripts shar
 | `REAPI_KEY` | `x-api-key` for `/v2/MLSSearch` and `/v2/MLSDetail` |
 | `REALESTATE_IMAGE_TOKEN` | Bearer token for `imagecdn.realty.dev` — a separate credential from `REAPI_KEY` |
 | `API_TEST_KEY` | `Authorization: Bearer` for the `api.freeaiapikey.com` gateway, which serves `gpt-image-2` for image editing |
+| `MONID_API_KEY` | Agent-profile web discovery and structured social, LinkedIn and ads enrichment |
+| `SEARXNG_URL` | Optional self-hosted, keyless metasearch used through MCP; Docker Compose supplies it automatically |
 | `SNAPHOMZ_API_KEY_IMAGE` | Unused since the 2026-12-05 rewrite; was `x-goog-api-key` for Gemini ([ADR-001](docs/DECISIONS.md#adr-001-image-editor-provider-openai--gemini)) |
 
 Fetch a listing, its photos, and the summary. Run from the repo root and pass `--out-dir .` so artifacts land in `image_test/`:

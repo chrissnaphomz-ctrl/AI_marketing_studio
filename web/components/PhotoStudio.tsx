@@ -31,7 +31,24 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
   const [prompt, setPrompt] = useState("");
   const [preset, setPreset] = useState("brighten");
   const [quality, setQuality] = useState<(typeof QUALITY)[number]>("low");
-  const [jobs, setJobs] = useState<Record<string, LocalJob>>({});
+  const [jobs, setJobs] = useState<Record<string, LocalJob>>(() =>
+    Object.fromEntries(
+      listing.jobs
+        .filter(
+          (job) =>
+            job.photo_id &&
+            (job.status === "queued" || job.status === "running"),
+        )
+        .map((job) => [
+          job.photo_id as string,
+          {
+            id: job.id,
+            photoId: job.photo_id as string,
+            status: job.status as Job["status"],
+          },
+        ]),
+    ),
+  );
   const [error, setError] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
   const timers = useRef<Record<string, ReturnType<typeof setInterval>>>({});
@@ -89,14 +106,6 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
     );
     for (const job of inflight) {
       if (!job.photo_id) continue;
-      setJobs((prev) => ({
-        ...prev,
-        [job.photo_id as string]: {
-          id: job.id,
-          photoId: job.photo_id as string,
-          status: job.status as Job["status"],
-        },
-      }));
       poll(job.id, job.photo_id, Date.now());
     }
   }, [listing.jobs, poll]);

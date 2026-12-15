@@ -21,6 +21,26 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 from env_config import load_key  # noqa: E402
 
+
+class MissingKey(RuntimeError):
+    """A credential that was never provisioned.
+
+    `env_config.load_key` raises `SystemExit`, which is right for a script whose
+    next act is to die and wrong for a running service: `SystemExit` is not an
+    `Exception`, so it slips through every `except Exception` in the job
+    runners and kills the thread with the job still marked `running` — the UI
+    then polls a job that will never finish. Converting it here means one
+    missing variable degrades to a reported error everywhere.
+    """
+
+
+def _key(var: str) -> str:
+    try:
+        return load_key(var, REPO_ROOT)
+    except SystemExit as exc:
+        raise MissingKey(str(exc)) from None
+
+
 MLS_API_BASE = "https://api.realestateapi.com"
 MLS_KEY_VAR = "REAPI_KEY"
 CDN_TOKEN_VAR = "REALESTATE_IMAGE_TOKEN"
@@ -28,6 +48,18 @@ CDN_TOKEN_VAR = "REALESTATE_IMAGE_TOKEN"
 # The OpenAI-compatible gateway that serves both the text models and gpt-image-2.
 GATEWAY_BASE = os.environ.get("AMS_GATEWAY_BASE", "https://api.freeaiapikey.com/v1")
 GATEWAY_KEY_VAR = "API_TEST_KEY"
+
+# Monid, the paid agent/vendor API. Base URL has a default and is not a secret.
+MONID_BASE_DEFAULT = "https://api.monid.ai"
+MONID_KEY_VAR = "MONID_API_KEY"
+MONID_TIMEOUT_S = int(os.environ.get("AMS_AGENT_TIMEOUT", "180"))
+
+# Free, self-hosted research stack. SearXNG supplies metasearch without an API
+# subscription; page reading is provided by the official MCP Fetch server.
+SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888").rstrip("/")
+RESEARCH_MODEL = os.environ.get("AMS_RESEARCH_MODEL", "anthropic/claude-sonnet-5.5")
+RESEARCH_MAX_STEPS = int(os.environ.get("AMS_RESEARCH_MAX_STEPS", "8"))
+RESEARCH_TIMEOUT_S = int(os.environ.get("AMS_RESEARCH_TIMEOUT", "45"))
 
 # Cheapest text model enabled on this key. Only three of the 14 listed models
 # answer 200 for this organization: claude-sonnet-5.5, claude-opus-5.5,
@@ -56,12 +88,30 @@ CORS_ORIGINS = [
 
 
 def mls_key() -> str:
-    return load_key(MLS_KEY_VAR, REPO_ROOT)
+    return _key(MLS_KEY_VAR)
 
 
 def cdn_token() -> str:
-    return load_key(CDN_TOKEN_VAR, REPO_ROOT)
+    return _key(CDN_TOKEN_VAR)
 
 
 def gateway_key() -> str:
-    return load_key(GATEWAY_KEY_VAR, REPO_ROOT)
+    return _key(GATEWAY_KEY_VAR)
+
+
+def monid_base() -> str:
+    return os.environ.get("MONID_BASE_URL", MONID_BASE_DEFAULT)
+
+
+def monid_key() -> str:
+    return _key(MONID_KEY_VAR)
+
+
+def paid_log_dir() -> Path:
+    """Where every paid Monid call's request and output is written.
+
+    Deliberately under DATA_DIR so it is gitignored already, and deliberately
+    best-effort: the caller wraps the write so a full disk cannot break a call.
+    """
+    path = Path(os.environ.get("AMS_PAID_LOG_DIR", DATA_DIR / "paid-calls"))
+    return path

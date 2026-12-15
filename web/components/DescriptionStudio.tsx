@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { CopyResult, ListingDetail } from "@/lib/types";
+import type { AgentPayload, CopyResult, ListingDetail } from "@/lib/types";
 
 const TONES = [
   { id: "warm", label: "Warm", detail: "Friendly, human, how it feels to live in" },
@@ -36,7 +36,28 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
   const [copied, setCopied] = useState(false);
   const [showDraft, setShowDraft] = useState(false);
 
+  // `undefined` while the fetch is in flight, `null` when nobody is confirmed.
+  // The listing payload only carries the MLS listing agent, and that is not
+  // whose voice this copy is written in.
+  const [agent, setAgent] = useState<AgentPayload | null | undefined>(undefined);
+
   const p = listing.property;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { agent: current } = await api.currentAgent();
+        if (!cancelled) setAgent(current);
+      } catch {
+        // No profile is not an error here; the hint just stays absent.
+        if (!cancelled) setAgent(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function generate() {
     setBusy(true);
@@ -138,6 +159,12 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
         <div className="mt-4 mb-2 text-[10px] tracking-widest text-muted uppercase">
           Agent notes
         </div>
+        {agent && (agent.name || agent.brokerage) && (
+          <p className="mb-2 text-[11px] leading-snug text-muted">
+            In the voice of{" "}
+            {[agent.name, agent.brokerage].filter(Boolean).join(" · ")}
+          </p>
+        )}
         <textarea
           value={notes}
           onChange={(e) => setNotes(e.target.value)}

@@ -4,6 +4,7 @@ import type { SyntheticEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type {
+  AgentPayload,
   Job,
   JobResult,
   JobSummary,
@@ -84,6 +85,19 @@ function inflightReelJob(listing: ListingDetail): JobSummary | undefined {
   );
 }
 
+/** Every field in the presence snapshot is null when its source was NOT CHECKED. */
+function presenceHint(
+  social: AgentPayload["social"] | null | undefined,
+): string | null {
+  if (!social) return null;
+  const found = [
+    social.instagramHandle ? "Instagram" : null,
+    social.tiktokHandle ? "TikTok" : null,
+  ].filter(Boolean) as string[];
+  if (found.length === 0) return "No social accounts confirmed yet.";
+  return `${found.length === 2 ? "Instagram and TikTok" : found[0]} found — 9:16 first.`;
+}
+
 function isReel(result: JobResult | null): result is JobResult & Reel {
   return Boolean(
     result &&
@@ -122,7 +136,28 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
   const [playing, setPlaying] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  // The confirmed agent, fetched once: the listing payload carries the MLS
+  // listing agent, not the person whose reel this is. `undefined` = not loaded
+  // yet, `null` = nobody confirmed.
+  const [agent, setAgent] = useState<AgentPayload | null | undefined>(undefined);
+
   const rendering = jobId !== null;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { agent: current } = await api.currentAgent();
+        if (!cancelled) setAgent(current);
+      } catch {
+        // A missing profile is not an error here; the hint simply stays quiet.
+        if (!cancelled) setAgent(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Elapsed clock while a render is in flight.
   useEffect(() => {
@@ -247,6 +282,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
     reel?.musicLabel ??
     MUSIC.find((item) => item.id === music)?.label ??
     "Warm acoustic";
+  const postHint = agent ? presenceHint(agent.social) : null;
 
   function toggle(photoId: string) {
     setSelected((prev) => {
@@ -408,6 +444,9 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
               </button>
             ))}
           </div>
+          {postHint && (
+            <p className="mt-1.5 text-[10px] leading-snug text-muted">{postHint}</p>
+          )}
 
           <button
             onClick={run}

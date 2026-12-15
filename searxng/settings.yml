@@ -1,0 +1,42 @@
+use_default_settings: true
+
+general:
+  instance_name: AI Marketing Studio Research
+  contact_url: mailto:admin@localhost
+
+search:
+  safe_search: 1
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+# The default general category here is duckduckgo + google cse, and both are
+# unreliable on a shared IP: DuckDuckGo answers with a CAPTCHA and Google CSE
+# suspends with "too many requests" often enough to empty a search step.
+# Measured 2026-12-15 on a query for a known agent's name: yahoo 10/10 relevant,
+# yandex 7/10, mwmbl 3/4, brave 22 results until rate-limited, bing 10 results
+# but unrelated junk once it throttles. The set below is deliberately wide, so
+# one engine's suspension is a quieter search rather than an empty one.
+engines:
+  - name: brave
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: yandex
+    disabled: false
+  - name: mwmbl
+    disabled: false
+  # Wikidata reports "Suspended: access denied" on every query and adds an
+  # unresponsive-engine entry to each reply for no results.
+  - name: wikidata
+    disabled: true
+
+server:
+  limiter: false
+  secret_key: local-ai-marketing-studio-only
+
+ui:
+  static_use_hash: true

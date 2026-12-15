@@ -122,3 +122,54 @@ it locally. The module holds no credentials and never prints values.
   import and must be paired with the module.
 - Credential behaviour now changes in one place, so documentation lives in
   `docs/SPEC.md` §6 rather than in each script.
+
+---
+
+## ADR-005 Agent resolver on v3, closed-sales portfolio on v2 — permanently
+
+**Status:** Adopted.
+
+**Context.** RealEstateAPI exposes two MLS search surfaces, and the agent-profile
+feature needs two filters that exist on opposite sides of the split.
+
+- `listing_agent_name` / `selling_agent_name` exist **only** on
+  `/v3/MLSSearch`. v2's schema has no agent-name filter at all, so finding a
+  person by name is not expressible there.
+- `sold_date_min` / `sold_date_max` are documented and working on
+  `/v2/MLSSearch` — they are what scopes a closed-sales portfolio to a window
+  instead of returning every sale the agent has ever had. On v3 they appear by
+  name under the vendor's `UNSUPPORTED_FILTER` list, described as not yet indexed
+  on the MLS side.
+
+Neither surface can serve the whole feature, and the two gaps are in opposite
+directions.
+
+**Decision.** `api/agent.py` calls `/v3/MLSSearch` for name search
+(`search_by_name()`) and `/v2/MLSSearch` for the portfolio (`portfolio()`). Both
+use the same `REAPI_KEY`; the split is by endpoint, not by credential. The rest
+of the platform keeps using v2 (ADR-002).
+
+**Rationale.** The split is forced by the vendor's field support, not chosen for
+convenience: each half of the feature needs a filter the other surface does not
+offer. Writing it as an explicit, named split — one function per surface, a
+docstring on each stating why — keeps a future reader from "tidying" the resolver
+onto v2 or the portfolio onto v3, either of which silently breaks the feature.
+
+**Consequences.**
+
+- **This is not a migration in progress.** There is no pending move from v2 to
+  v3 and no code staged for one. Any future consolidation depends on the vendor
+  indexing sold dates on v3, which nothing in this repo can observe.
+- The two surfaces disagree on shape, and the code has to carry both: v3 answers a
+  count with `recordCount` and `resultCount` where v2's count mode reports
+  `resultCount`; v3 candidates arrive inside `warnings[].matches[]` rather than
+  `data[]`, and a v3 agent row carries `firstName`/`lastName`/`mlsCode`/`emails[]`
+  with no scalar `email` or `fullName`.
+- A v3 error is sometimes an answer, not a failure — a single-token name or a
+  name with no MLS match comes back as HTTP 400. `POST /api/agents/search`
+  passes that message through as a 422 rather than retrying it.
+- v3's `sold_date_min` rejection is documented by the vendor's error catalog but
+  was never probed here; no artifact records that 400. The portfolio path on v2
+  has been exercised live.
+- The feature's cost per profile is split in two: up to 15 v2 calls for the
+  portfolio, and billed Monid runs for presence.

@@ -199,10 +199,82 @@ status, or national origin — and avoid coded language that does the same job
 """
 
 
-def write_description(property_view: dict, *, tone: str = "warm", agent_notes: str = "",
+# What the model is allowed to say about the person publishing the listing.
+# The agent row is a confirmed profile, so these are real facts rather than the
+# listing's MLS agent -- but "can quote a name" is not "invents nothing", and a
+# model handed a name will happily add "20 years of experience" and "top 1% of
+# agents" unless told not to. The ban list is the point of the block.
+AGENT_PROMPT_RULES = (
+    "Do not invent anything else about the agent: no years of experience, awards, "
+    "rankings, production figures, client counts, testimonials, team members or "
+    "slogans. If a fact is not in the agent block above, you do not know it. "
+    "Do not add a byline, sign-off, contact block, phone number or email address."
+)
+
+
+def _service_area(agent: dict) -> str | None:
+    """Where the agent actually closes, from their own portfolio.
+
+    `recentClosings[].city` is the only evidence of where they work: it is a
+    place they have literally sold in. `city`/`state` on the row is the office
+    on file, which is a worse answer to "where do you work" -- an agent can
+    serve a metro from an office at its edge -- so it is the fallback, not a
+    merge.
+    """
+    cities: list[str] = []
+    portfolio = agent.get("mls")
+    if isinstance(portfolio, dict):
+        for closing in portfolio.get("recentClosings") or []:
+            if not isinstance(closing, dict):
+                continue
+            city = str(closing.get("city") or "").strip()
+            if city and city not in cities:
+                cities.append(city)
+    if cities:
+        return ", ".join(cities[:4])
+
+    city = str(agent.get("city") or "").strip()
+    state = str(agent.get("state") or "").strip()
+    if city and state:
+        return f"{city}, {state}"
+    return city or state or None
+
+
+def _agent_block(agent: dict) -> str:
+    """The confirmed agent as a prompt block, or "" when there is nothing to say.
+
+    Only the three facts the caller can vouch for are offered, and each is
+    dropped when absent rather than defaulted: an empty `brokerage` must not
+    become the string "None" in a sentence the agent will publish.
+    """
+    facts = {
+        "name": str(agent.get("name") or "").strip() or None,
+        "brokerage": str(agent.get("brokerage") or "").strip() or None,
+        "service_area": _service_area(agent),
+    }
+    if not any(facts.values()):
+        return ""
+    return (
+        "\nThe agent publishing this description, from their confirmed profile. These "
+        "are the only agent facts you have; you MAY use one or two of them where they "
+        "read naturally, and many descriptions should not name the agent at all:\n"
+        f"{json.dumps(facts, indent=1, default=str)}\n"
+        f"{AGENT_PROMPT_RULES}"
+    )
+
+
+def write_description(property_view: dict, *, tone: str = "warm",
+                      agent_notes: str = "", agent: dict | None = None,
                       focus: list[str] | None = None, word_target: int = 180,
                       model: str | None = None) -> str:
-    """Draft a listing description from the normalised MLS record."""
+    """Draft a listing description from the normalised MLS record.
+
+    `agent` is the confirmed agent row from `store.current_agent()` -- the person
+    using the Studio, which is not necessarily the listing's MLS agent. Passing
+    it lets the copy carry their real name, brokerage and service area; the
+    prompt is explicit that nothing beyond those three facts may be claimed, and
+    `audit_copy` still reviews the whole draft afterwards.
+    """
     facts = {
         "address": property_view.get("address", {}).get("full"),
         "city": property_view.get("address", {}).get("city"),
@@ -235,11 +307,13 @@ def write_description(property_view: dict, *, tone: str = "warm", agent_notes: s
             f"quote them verbatim:\n---\n{agent_notes.strip()[:1500]}\n---"
         )
 
+    agent_block = _agent_block(agent) if agent else ""
+
     user = (
         f"Write a {word_target}-word listing description.\n"
         f"Tone: {TONE_STYLES.get(tone, TONE_STYLES['warm'])}\n"
         f"Facts (JSON):\n{json.dumps(facts, indent=1, default=str)}\n"
-        f"{focus_line}{notes_line}\n"
+        f"{focus_line}{notes_line}{agent_block}\n"
         "Return only the description text."
     )
     return chat(

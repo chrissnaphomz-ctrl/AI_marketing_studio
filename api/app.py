@@ -9,15 +9,17 @@ from __future__ import annotations
 import io
 import threading
 import traceback
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, gateway, mls, store, video
+from . import agent, config, dossier, gateway, marketing, mls, research, social, store, video
 
 app = FastAPI(title="AI Marketing Studio API", version="0.1.0")
 app.add_middleware(
@@ -61,6 +63,36 @@ class ReelRequest(BaseModel):
     photoIds: list[str] = []
     format: str = Field("vertical", pattern="^(vertical|landscape|square)$")
     music: str = Field("warm", pattern="^(warm|upbeat|cinematic)$")
+
+
+class AgentSearchRequest(BaseModel):
+    """v3 searches by agent name, so a location is a SCOPING and RANKING hint,
+    not a precondition -- measured: a bare first+last name returns 200 with
+    nationwide matches, and adding an address narrows it. A single token is the
+    only fatal input, and v3 itself answers that with a 400, so it is caught
+    here first to save a round trip.
+    """
+    name: str = Field(..., min_length=3)
+    zip: str | None = Field(None, pattern=r"^\d{5}$")
+    brokerage: str | None = Field(None, max_length=120)
+
+
+class AgentConfirmRequest(BaseModel):
+    searchId: str
+    index: int = Field(..., ge=0)
+
+
+class AgentEnrichRequest(BaseModel):
+    sources: list[str] = Field(default_factory=lambda: ["mls", "social"])
+
+
+class DossierRequest(BaseModel):
+    """`refresh` re-runs even when a dossier is already stored."""
+    refresh: bool = False
+
+
+class ResearchRequest(BaseModel):
+    query: str = Field(..., min_length=3, max_length=2000)
 
 
 # --------------------------------------------------------------------------- #
@@ -187,12 +219,365 @@ def _reel_photos(listing_id: str, photo_ids: list[str]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- #
+# agent profile
+# --------------------------------------------------------------------------- #
+
+def _spawn(job_id: str, runner, *args) -> None:
+    """Run a job body on a daemon thread that cannot leave the job `running`.
+
+    Every runner already catches `Exception` and writes its own failure, but
+    `SystemExit` and `KeyboardInterrupt` derive from `BaseException`, not
+    `Exception`. Before this wrapper existed, a credential that was never
+    provisioned (`env_config.load_key` raises `SystemExit`) killed the thread
+    with the job still marked `running` — and the UI polls a `running` job
+    forever, showing "Pulling…" with no error. This is the last line: whatever
+    escapes, the job is settled as failed before the thread ends.
+    """
+    def target() -> None:
+        try:
+            runner(*args)
+        except BaseException as exc:  # noqa: BLE001 - a dead thread must still settle
+            traceback.print_exc()
+            try:
+                current = store.get_job(job_id)
+                if current and current.get("status") in ("queued", "running"):
+                    store.update_job(job_id, "failed",
+                                     error=(str(exc) or exc.__class__.__name__)[:500])
+            except Exception:  # noqa: BLE001 - nothing left to report to
+                pass
+
+    threading.Thread(target=target, daemon=True).start()
+
+
+def agent_payload(row: dict) -> dict:
+    """An agents row -> the camelCase shape the profile page consumes."""
+    return {
+        "id": row["id"],
+        "name": row.get("name"),
+        "email": row.get("email"),
+        "phone": row.get("phone"),
+        "mlsCode": row.get("mls_code"),
+        "mlsCodes": row.get("mls_codes") or [],
+        "brokerage": row.get("brokerage"),
+        "city": row.get("city"),
+        "state": row.get("state"),
+        "zip": row.get("zip"),
+        "boards": row.get("boards") or [],
+        "listingSideCount": row.get("listing_side_count"),
+        "buyerSideCount": row.get("buyer_side_count"),
+        "portfolio": row.get("mls"),
+        "social": row.get("social"),
+        "dossier": row.get("dossier"),
+        "mlsFetchedAt": row.get("mls_fetched_at"),
+        "socialFetchedAt": row.get("social_fetched_at"),
+        "dossierFetchedAt": row.get("dossier_fetched_at"),
+        "mlsError": row.get("mls_error"),
+        "socialError": row.get("social_error"),
+        "dossierError": row.get("dossier_error"),
+        "isCurrent": bool(row.get("is_current")),
+    }
+
+
+@app.post("/api/agents/search")
+def agent_search(req: AgentSearchRequest) -> dict:
+    """v3 name search. One 400 from v3 is an ANSWER ("no results", or a name it
+    refuses), so its message is passed through verbatim rather than retried."""
+    if len(req.name.split()) < 2:
+        raise HTTPException(status_code=422,
+                            detail="enter the agent's first and last name")
+    try:
+        candidates, failures = agent.search_by_name(req.name, zip=req.zip,
+                                                    brokerage=req.brokerage)
+    except agent.AgentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # A degraded search (one side of the deal failed) still returns the other
+    # side's candidates, so this is a warning rather than a 422 — hiding the
+    # partial list would be worse than showing it with the reason.
+    side_error = "; ".join(failures)[:500] if failures else None
+    search_id = uuid.uuid4().hex[:12]
+    store.save_search(search_id, req.model_dump(), candidates, side_error)
+    return {"searchId": search_id, "candidates": candidates, "mlsError": side_error}
+
+
+@app.post("/api/agents/confirm")
+def agent_confirm(req: AgentConfirmRequest) -> dict:
+    """Persist one candidate as the current profile. The candidate comes from
+    the stored search, never from the client, so a caller cannot hand the server
+    an identity it was never offered."""
+    search = store.get_search(req.searchId)
+    if not search:
+        raise HTTPException(status_code=404, detail="search not found or expired")
+    candidates = search["candidates"]
+    if req.index >= len(candidates):
+        raise HTTPException(status_code=422, detail="candidate index out of range")
+
+    chosen = candidates[req.index]
+    agent_id = uuid.uuid4().hex[:12]
+    store.upsert_agent(agent_id, chosen, is_current=True)
+    row = store.get_agent(agent_id)
+    return {"agentId": agent_id, "agent": agent_payload(row)}
+
+
+@app.get("/api/agents/current")
+def agent_current() -> dict:
+    """The confirmed profile, plus any enrichment still running.
+
+    `job` is what lets the page reattach after a reload. The job carries no
+    listing or photo id, so nothing else could find it — a reload during a 60 s
+    presence pull showed an idle "Pull my profile" button over a live job, and
+    pressing it again bought the scrape a second time.
+    """
+    row = store.current_agent()
+    agent = agent_payload(row) if row else None
+    job = store.running_enrich_job(row["id"]) if row else None
+    dossier_job = store.running_dossier_job(row["id"]) if row else None
+    return {
+        "agent": agent,
+        "job": {"jobId": job["id"], "status": job["status"],
+                "sources": job["request"].get("sources") or []} if job else None,
+        "dossierJob": {"jobId": dossier_job["id"], "status": dossier_job["status"]}
+        if dossier_job else None,
+    }
+
+
+@app.delete("/api/agents/current")
+def agent_clear() -> dict:
+    store.clear_agents()
+    return {"ok": True}
+
+
+@app.post("/api/agents/{agent_id}/enrich")
+def agent_enrich(agent_id: str, req: AgentEnrichRequest) -> dict:
+    """Queue the (slow) enrichment. MLS is ~5 s and Monid is 30-90 s, so this
+    follows the same job pattern as photo edits and reels rather than blocking."""
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    # Deduped: `_run_enrich` compares the failure count to the source count to
+    # decide "both halves failed", so a repeated source would skew that test.
+    # An unknown name is refused rather than widened to both halves: a typo in
+    # a social-only refresh would otherwise spend MLS calls it was not asked to.
+    unknown = [s for s in req.sources if s not in ("mls", "social")]
+    if unknown:
+        raise HTTPException(status_code=422,
+                            detail=f"unknown source(s) {sorted(set(unknown))}; "
+                                   "use 'mls' and/or 'social'")
+    sources = list(dict.fromkeys(req.sources)) or ["mls", "social"]
+
+    # Presence costs real money per run, so a second request while one is in
+    # flight joins the running job instead of starting a second. Measured: two
+    # clicks queued two jobs and fired two billed Monid runs. The UI also
+    # reattaches with this jobId after a reload, where the job is otherwise
+    # invisible (it has no listing or photo id).
+    running = store.running_enrich_job(agent_id)
+    if running:
+        if set(running["request"].get("sources") or []) == set(sources):
+            return {"jobId": running["id"], "status": running["status"],
+                    "reused": True}
+        raise HTTPException(status_code=409,
+                            detail="this profile is already being enriched; "
+                                   "wait for it to finish")
+
+    job_id = store.new_job("agent_enrich", None, None,
+                           {"agentId": agent_id, "sources": sources})
+    _spawn(job_id, _run_enrich, job_id, agent_id, sources)
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_enrich(job_id: str, agent_id: str, sources: list[str]) -> None:
+    """Run each half independently and write it the moment it finishes.
+
+    A Monid failure must not throw away a successful MLS pull, so each half
+    records its own error and the job still ends `done`. Only when BOTH fail is
+    the job marked failed -- the UI needs to say which half is stale, and a
+    single "enrichment failed" cannot.
+    """
+    store.update_job(job_id, "running", result={"stage": "Reading the profile", "progress": 0.0})
+    row = store.get_agent(agent_id)
+    if not row:
+        store.update_job(job_id, "failed", error="agent not found")
+        return
+
+    identity = {
+        "name": row.get("name"), "email": row.get("email"), "phone": row.get("phone"),
+        "mlsCode": row.get("mls_code"), "mlsCodes": row.get("mls_codes") or [],
+        "brokerage": row.get("brokerage"), "city": row.get("city"),
+        "state": row.get("state"), "zip": row.get("zip"),
+    }
+    failures: list[str] = []
+
+    if "mls" in sources:
+        store.update_job(job_id, "running",
+                         result={"stage": "Pulling closed sales", "progress": 0.1})
+        try:
+            portfolio = agent.portfolio(identity)
+            store.set_agent_mls(agent_id, portfolio, None)
+        except Exception as exc:  # noqa: BLE001 - one half must not kill the other
+            traceback.print_exc()
+            store.set_agent_mls(agent_id, None, str(exc)[:500])
+            failures.append(f"MLS: {exc}")
+
+    if "social" in sources:
+        store.update_job(job_id, "running",
+                         result={"stage": "Finding their online presence",
+                                 "progress": 0.4})
+        try:
+            found = social.presence(identity)
+            store.set_agent_social(agent_id, found, None)
+        except Exception as exc:  # noqa: BLE001 - see above
+            traceback.print_exc()
+            store.set_agent_social(agent_id, None, str(exc)[:500])
+            failures.append(f"Presence: {exc}")
+
+    fresh = store.get_agent(agent_id)
+    if failures and len(failures) == len(sources):
+        store.update_job(job_id, "failed", error="; ".join(failures)[:500])
+        return
+    store.update_job(job_id, "done", result={
+        "stage": "Done", "progress": 1.0,
+        "agent": agent_payload(fresh) if fresh else None,
+    })
+
+
+@app.post("/api/agents/{agent_id}/dossier")
+def agent_dossier(agent_id: str, req: DossierRequest) -> dict:
+    """Queue the cited public-record write-up.
+
+    Free where presence is billed: it reads SearXNG and public pages, so it can
+    be refreshed as often as wanted. It is still a job, because six searches and
+    eight page reads plus two model passes take 40-90 s.
+    """
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+
+    running = store.running_dossier_job(agent_id)
+    if running:
+        return {"jobId": running["id"], "status": running["status"], "reused": True}
+    if row.get("dossier") and not req.refresh:
+        return {"jobId": None, "status": "done", "cached": True}
+
+    job_id = store.new_job("agent_dossier", None, None, {"agentId": agent_id})
+    _spawn(job_id, _run_dossier, job_id, agent_id)
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_dossier(job_id: str, agent_id: str) -> None:
+    row = store.get_agent(agent_id)
+    if not row:
+        store.update_job(job_id, "failed", error="agent not found")
+        return
+    identity = {
+        "name": row.get("name"), "email": row.get("email"), "phone": row.get("phone"),
+        "mlsCode": row.get("mls_code"), "mlsCodes": row.get("mls_codes") or [],
+        "brokerage": row.get("brokerage"), "city": row.get("city"),
+        "state": row.get("state"), "zip": row.get("zip"),
+        "boards": row.get("boards") or [],
+        "listingSideCount": row.get("listing_side_count"),
+        "buyerSideCount": row.get("buyer_side_count"),
+    }
+
+    def progress(stage: str, fraction: float) -> None:
+        store.update_job(job_id, "running", result={"stage": stage, "progress": fraction})
+
+    store.update_job(job_id, "running",
+                     result={"stage": "Searching for public records", "progress": 0.05})
+    try:
+        payload = dossier.build(identity, row.get("mls"), presence=row.get("social"),
+                                progress=progress)
+        store.set_agent_dossier(agent_id, payload, None)
+    except Exception as exc:  # noqa: BLE001 - settle the job, never leave it open
+        traceback.print_exc()
+        store.set_agent_dossier(agent_id, None, str(exc)[:500])
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+
+    fresh = store.get_agent(agent_id)
+    store.update_job(job_id, "done", result={
+        "stage": "Done", "progress": 1.0,
+        "agent": agent_payload(fresh) if fresh else None,
+    })
+
+
+# --------------------------------------------------------------------------- #
 # routes
 # --------------------------------------------------------------------------- #
+
+@app.get("/api/agents/{agent_id}/marketing")
+def get_agent_marketing(agent_id: str) -> dict:
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    running = store.running_agent_job(agent_id, "agent_marketing")
+    return {"marketing": row.get("marketing"),
+            "jobId": running["id"] if running else None}
+
+
+@app.get("/api/agents/{agent_id}/marketing/{document}", response_class=HTMLResponse)
+def agent_marketing_document(agent_id: str, document: str, download: bool = False):
+    if document not in ("portfolio", "strategy"):
+        raise HTTPException(status_code=404, detail="document not found")
+    row = store.get_agent(agent_id)
+    if not row or not row.get("marketing"):
+        raise HTTPException(status_code=404, detail="Generate the website and strategy first")
+    saved = row["marketing"]
+    content = (marketing.render_website(agent_payload(row), row.get("social") or {},
+                                        saved["website"], row.get("mls"))
+               if document == "portfolio" else
+               marketing.render_strategy(row.get("name") or "Agent", saved["strategy"],
+                                         saved.get("sources", [])))
+    headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; sandbox allow-popups allow-popups-to-escape-sandbox",
+               "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{document}.html"'
+    return HTMLResponse(content, headers=headers)
+
+
+@app.post("/api/agents/{agent_id}/marketing")
+def make_agent_marketing(agent_id: str, req: DossierRequest) -> dict:
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    running = store.running_agent_job(agent_id, "agent_marketing")
+    if running:
+        return {"jobId": running["id"], "status": running["status"]}
+    if row.get("marketing") and not req.refresh:
+        return {"jobId": None, "status": "done", "cached": True}
+    job_id = store.new_job("agent_marketing", None, None, {"agentId": agent_id})
+    _spawn(job_id, _run_marketing, job_id, agent_id)
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_marketing(job_id: str, agent_id: str) -> None:
+    try:
+        row = store.get_agent(agent_id)
+        if not row:
+            raise ValueError("agent not found")
+        store.update_job(job_id, "running", result={"stage": "Creating your website and presence strategy"})
+        record = dict(row)
+        record["identity"] = agent_payload(row)
+        record["identity"] = {key: record["identity"].get(key) for key in
+                              ("name", "email", "phone", "brokerage", "city", "state", "mlsCode")}
+        payload = marketing.build(record)
+        store.set_agent_marketing(agent_id, payload)
+        store.update_job(job_id, "done", result={"stage": "Done"})
+    except Exception as exc:
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+
 
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True, "textModel": config.TEXT_MODEL, "imageModel": config.IMAGE_MODEL}
+
+
+@app.post("/api/research")
+async def web_research(req: ResearchRequest) -> dict:
+    try:
+        return await research.run_research(req.query)
+    except (research.ResearchError, research.ResearchToolError, gateway.GatewayError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.post("/api/lookup")
@@ -261,8 +646,11 @@ def describe(listing_id: str, req: DescribeRequest) -> dict:
 
     view = row["payload"]["property"]
     try:
+        # The confirmed agent, not the listing's MLS agent: the copy is published
+        # by whoever is using the Studio. None until a profile is confirmed, and
+        # write_description treats that as "say nothing about the agent".
         draft = gateway.write_description(
-            view, tone=req.tone, agent_notes=req.agent_notes,
+            view, tone=req.tone, agent_notes=req.agent_notes, agent=store.current_agent(),
             focus=req.focus, word_target=req.word_target,
         )
         audit = gateway.audit_copy(draft)
@@ -298,8 +686,7 @@ def make_reel(listing_id: str, req: ReelRequest) -> dict:
 
     request = req.model_dump()
     job_id = store.new_job("reel", listing_id, None, request)
-    threading.Thread(target=_run_reel, args=(job_id, listing_id, request),
-                     daemon=True).start()
+    _spawn(job_id, _run_reel, job_id, listing_id, request)
     return {"jobId": job_id, "status": "queued"}
 
 
@@ -329,8 +716,7 @@ def edit_photo(photo_id: str, req: EditRequest) -> dict:
     job_id = store.new_job("image_edit", photo["listing_id"], photo_id,
                            {"prompt": prompt, "quality": req.quality,
                             "preset": req.preset})
-    threading.Thread(target=_run_edit, args=(job_id, photo, prompt, req.quality),
-                     daemon=True).start()
+    _spawn(job_id, _run_edit, job_id, photo, prompt, req.quality)
     return {"jobId": job_id, "status": "queued"}
 
 
@@ -369,11 +755,8 @@ def reset_job(job_id: str) -> dict:
         raise HTTPException(status_code=404, detail="photo not found")
     request = record.get("request") or {}
     new_id = store.new_job("image_edit", photo["listing_id"], photo["id"], request)
-    threading.Thread(
-        target=_run_edit,
-        args=(new_id, photo, request.get("prompt", ""), request.get("quality", "medium")),
-        daemon=True,
-    ).start()
+    _spawn(new_id, _run_edit, new_id, photo,
+           request.get("prompt", ""), request.get("quality", "medium"))
     return {"jobId": new_id, "status": "queued"}
 
 
@@ -421,7 +804,12 @@ def _run_reel(job_id: str, listing_id: str, request: dict) -> None:
             raise video.VideoError("a reel needs at least two photos")
 
         copy_text = (store.get_copy(listing_id) or {}).get("safe_text") or ""
-        name = (view.get("agent") or {}).get("name") \
+        # The confirmed agent outranks the listing's MLS agent: the person using
+        # the Studio is the one the reel should be branded to, and until a
+        # profile is confirmed the listing agent is the only identity we have.
+        confirmed = store.current_agent()
+        name = str((confirmed or {}).get("name") or "").strip() \
+            or (view.get("agent") or {}).get("name") \
             or (view.get("office") or {}).get("name") or "Listing"
         footer = "Snappy · " + name
 
