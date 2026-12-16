@@ -6,20 +6,24 @@ Run from the repo root:
 
 from __future__ import annotations
 
+import copy
+import importlib
 import io
 import threading
+import time
 import traceback
 import uuid
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import agent, config, dossier, gateway, marketing, mls, research, social, store, video
+from . import agent, config, campaign_model, dossier, gateway, marketing, mls, research, social, store, video
 
 app = FastAPI(title="AI Marketing Studio API", version="0.1.0")
 app.add_middleware(
@@ -34,6 +38,7 @@ app.add_middleware(
 def _startup() -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     store.init()
+    store.fail_orphaned_jobs()
     app.mount("/media", StaticFiles(directory=config.DATA_DIR), name="media")
 
 
@@ -93,6 +98,41 @@ class DossierRequest(BaseModel):
 
 class ResearchRequest(BaseModel):
     query: str = Field(..., min_length=3, max_length=2000)
+
+
+class CampaignStartRequest(BaseModel):
+    """`settings` is stored both normalized and raw (see `_run_campaign`).
+
+    The raw copy is what makes "no secondary channel" stick: normalization
+    promotes a second chosen channel into the slot, so re-normalizing the
+    normalized pair would quietly undo the agent's own choice on the next build.
+    """
+    refresh: bool = False
+    settings: dict | None = None
+
+
+class DayStatusRequest(BaseModel):
+    status: str
+    placementId: str | None = None
+
+
+class CheckpointRequest(BaseModel):
+    day: int
+    metrics: list[dict] = Field(default_factory=list)
+    observations: str = ""
+
+
+class ProposalRequest(BaseModel):
+    day: int
+
+
+def _accepted_list(value: Any) -> list[str]:
+    """`accepted` is a list of dotted paths; a bare string is one path."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return []
 
 
 # --------------------------------------------------------------------------- #
@@ -498,6 +538,1036 @@ def _run_dossier(job_id: str, agent_id: str) -> None:
         "stage": "Done", "progress": 1.0,
         "agent": agent_payload(fresh) if fresh else None,
     })
+
+
+# --------------------------------------------------------------------------- #
+# 14-day campaign
+# --------------------------------------------------------------------------- #
+
+def _maybe(module_name: str):
+    """Import a sibling workstream's module lazily.
+
+    The planner, the video renderer and the HTML export are separate files with
+    separate owners. Importing them at module scope would make one missing file
+    take down every route in this app (a 500 on `/api/health`, not just on the
+    campaign), so each is resolved at call time and a missing one becomes an
+    actionable 503 instead of an ImportError at startup.
+
+    A missing dependency *inside* one of them is deliberately not swallowed: that
+    is a broken install, and reporting "not installed yet" for it would send the
+    next reader looking for the wrong file.
+    """
+    try:
+        return importlib.import_module(f".{module_name}", __package__)
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.rsplit(".", 1)[-1] == module_name:
+            return None
+        raise
+
+
+MISSING_MODULE_HINT = {
+    "campaign_planner": "The 14-day planner is not installed yet — the plan cannot be "
+                        "generated or revised in this build",
+    "campaign_video": "The preview renderer is not installed yet — the plan is saved, "
+                      "but this build cannot draw the teaser",
+    "campaign_export": "The export renderer is not installed yet — the plan is saved, "
+                       "but this build cannot print it",
+}
+
+
+def _hint(module_name: str) -> str:
+    return MISSING_MODULE_HINT.get(
+        module_name, f"The {module_name.replace('_', ' ')} module is not installed yet")
+
+
+def _agent_for_campaign(agent_id: str) -> dict:
+    """One place to enforce that the campaign belongs to a real agent.
+
+    The campaign lives on the agent row and days are addressed by id inside it,
+    so every route resolves the agent first and never trusts a free index from
+    the client.
+    """
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    return row
+
+
+def _campaign_for(agent_id: str) -> tuple[dict, dict]:
+    row = _agent_for_campaign(agent_id)
+    campaign = row.get("campaign")
+    if not isinstance(campaign, dict) or not campaign.get("days"):
+        raise HTTPException(status_code=404, detail="no campaign yet")
+    return row, campaign
+
+
+def _day_index(campaign: dict, day_id: str) -> int:
+    for index, day in enumerate(campaign.get("days") or []):
+        if isinstance(day, dict) and day.get("id") == day_id:
+            return index
+    raise HTTPException(status_code=404, detail="day not found in this campaign")
+
+
+def _agent_name(row: dict) -> str:
+    return str(row.get("name") or "").strip()
+
+
+def _campaign_save(agent_id: str, campaign: dict, *,
+                   not_newer_than: float | None = None, touch: bool = True) -> None:
+    """Persist and refuse a write that would revert a newer edit (409)."""
+    if not store.set_agent_campaign(agent_id, campaign, not_newer_than=not_newer_than,
+                                    touch=touch):
+        current = (store.get_agent(agent_id) or {}).get("campaign") or {}
+        raise HTTPException(
+            status_code=409,
+            detail=f"this campaign changed while you were editing it "
+                   f"(revision {current.get('revision')}); reload and try again",
+        )
+
+
+def _empty_preview() -> dict:
+    return {
+        "previewId": None, "status": "none", "videoUrl": None, "posterUrl": None,
+        "seconds": None, "width": None, "height": None, "fingerprint": None,
+        "createdAt": None, "error": None, "mode": None, "label": None,
+        "fps": None, "cards": [],
+    }
+
+
+@app.get("/api/agents/{agent_id}/campaign")
+def get_agent_campaign(agent_id: str) -> dict:
+    """The saved plan plus the id of any generation still in flight.
+
+    `jobId` is what lets the page reattach after a reload: a campaign job has no
+    listing or photo id, so nothing else could find it. `proposalJobId` is
+    reported separately because a reload cannot otherwise tell a plan build from
+    a revision proposal, and the two finish with different messages.
+    """
+    row = _agent_for_campaign(agent_id)
+    running = store.running_agent_job(agent_id, "agent_campaign")
+    proposal = store.running_agent_job(agent_id, "agent_campaign_proposal")
+    return {
+        "campaign": row.get("campaign") or None,
+        "jobId": running["id"] if running else None,
+        "jobStatus": running["status"] if running else None,
+        "proposalJobId": proposal["id"] if proposal else None,
+        "proposalJobStatus": proposal["status"] if proposal else None,
+    }
+
+
+@app.post("/api/agents/{agent_id}/campaign")
+def make_agent_campaign(agent_id: str, req: CampaignStartRequest) -> dict:
+    """Start (or join) the 14-day plan.
+
+    Three answers, in this order: an identical job already running (join it),
+    a stored campaign and no refresh request (nothing to do, nothing to bill),
+    and otherwise a new job. The order matters — the cache check must not run
+    before the running check, or a second click during a refresh would report
+    "cached" for the plan that refresh is replacing.
+    """
+    row = _agent_for_campaign(agent_id)
+
+    running = store.running_agent_job(agent_id, "agent_campaign")
+    if running:
+        # Same work: joining is free and idempotent. A different `refresh` or a
+        # changed settings object is different work, and doing it twice at once
+        # would bill two generations and race two writes.
+        request = running.get("request") or {}
+        same = bool(request.get("refresh")) == bool(req.refresh) and \
+            (request.get("settings") or {}) == (req.settings or {})
+        if same:
+            return {"jobId": running["id"], "status": running["status"], "reused": True}
+        raise HTTPException(status_code=409,
+                            detail="a campaign is already being generated for this "
+                                   "agent; wait for it to finish")
+
+    stored = row.get("campaign")
+    if isinstance(stored, dict) and stored.get("days") and not req.refresh:
+        return {"campaign": stored, "status": "done", "cached": True}
+
+    # Reaching here means either a refresh was asked for or nothing is stored
+    # yet, so those are the only two modes. The UI shows "Rebuilding" vs
+    # "Building" from this, and a third value would never be produced.
+    mode = "refresh" if req.refresh else "create"
+
+    settings_input = req.settings if isinstance(req.settings, dict) else {}
+    job_id = store.new_job("agent_campaign", None, None, {
+        "agentId": agent_id,
+        "refresh": req.refresh,
+        "settings": settings_input,
+    })
+    _spawn(job_id, _run_campaign, job_id, agent_id, settings_input)
+    return {"jobId": job_id, "status": "queued", "mode": mode}
+
+
+def _run_campaign(job_id: str, agent_id: str, settings_input: dict) -> None:
+    """Generate the plan on a worker thread.
+
+    The whole point is that a failure is not destructive: the job records the
+    reason and the previously saved campaign is left exactly as it was. A
+    ValueError from the planner is the expected shape of "the model returned
+    something unusable", so it reads as a sentence in the UI, not a stack trace.
+    """
+    store.update_job(job_id, "running", result={"stage": "Reading the profile", "progress": 0.02})
+    row = store.get_agent(agent_id)
+    if not row:
+        store.update_job(job_id, "failed", error="agent not found")
+        return
+
+    previous = row.get("campaign") if isinstance(row.get("campaign"), dict) else None
+    # The `updatedAt` this job can safely build on. Anything newer written while
+    # it runs is a user edit and wins; the job then declines to overwrite it.
+    started_from = float(previous.get("updatedAt") or 0.0) if previous else None
+
+    def progress(stage: str, fraction: float) -> None:
+        store.update_job(job_id, "running",
+                         result={"stage": stage, "progress": round(max(0.0, min(1.0, fraction)), 3)})
+
+    planner = _maybe("campaign_planner")
+    if planner is None:
+        store.update_job(job_id, "failed", error=_hint("campaign_planner"))
+        return
+
+    try:
+        area = ", ".join(part for part in (row.get("city"), row.get("state")) if part)
+        handles = campaign_model.default_settings(row).get("handles") or {}
+        # `settingsInput` is the round-trip carrier: the client-shaped dict, never
+        # the normalized one. Normalization promotes a second chosen channel into
+        # the secondary slot, so re-normalizing what we *stored as normalized*
+        # would undo an agent's explicit "no secondary channel" on the next
+        # reload. A submit that names no settings inherits the carrier rather
+        # than starting from `{}`, because `{}` would normalize to the defaults
+        # and change channels the agent never touched.
+        basis = settings_input or previous.get("settingsInput") or previous.get("settings") or {}
+        settings = campaign_model.normalize_settings(basis, agents_area=area, handles=handles)
+    except campaign_model.CampaignError as exc:
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+    except Exception as exc:  # noqa: BLE001 - settle the job, never leave it open
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+
+    try:
+        proposed = planner.build_campaign(row, settings, progress)
+        if not isinstance(proposed, dict):
+            raise campaign_model.CampaignError("the planner returned no plan")
+        campaign = campaign_model.validate_campaign(
+            proposed,
+            agent_id=agent_id,
+            agent_name=_agent_name(row),
+            settings=settings,
+            revision=int((previous or {}).get("revision") or 0) + 1,
+        )
+    except (campaign_model.CampaignError, ValueError) as exc:
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+    except Exception as exc:  # noqa: BLE001 - a gateway failure must not erase the plan
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=f"{exc}"[:500])
+        return
+
+    # The plan is new, so every day's preview starts empty: the old files belong
+    # to the old copy and carrying their fingerprint forward would claim they
+    # still match. The files themselves stay on disk and are simply unreferenced.
+    campaign["settingsInput"] = basis
+    campaign["generatedAt"] = time.time()
+    campaign["updatedAt"] = time.time()
+    for day in campaign["days"]:
+        day["preview"] = _empty_preview()
+
+    if not store.set_agent_campaign(agent_id, campaign, not_newer_than=started_from):
+        store.update_job(job_id, "done", result={
+            "stage": "Kept your newer edits",
+            "progress": 1.0,
+            "discarded": True,
+            "note": "the saved plan was edited while this was generating, so it was kept",
+        })
+        return
+    store.update_job(job_id, "done", result={
+        "stage": "Done", "progress": 1.0,
+        "revision": campaign["revision"],
+        "campaign": campaign,
+    })
+
+
+DAY_EDIT_FIELDS = ("objective", "rationale", "rationaleKind", "minutes", "prepare",
+                   "creative", "placements", "followUp", "checklist", "locked",
+                   "status", "evidence", "kind", "format")
+
+
+@app.put("/api/agents/{agent_id}/campaign/days/{day_id}")
+def update_campaign_day(agent_id: str, day_id: str, patch: dict = Body(...)) -> dict:
+    """Edit exactly one day.
+
+    The stored day is merged with the patch, then the whole day is re-validated:
+    a partial edit to a reel must still leave a reel with scenes, and merging
+    before validating is the only way to check that. Anything the client did not
+    name keeps its stored value.
+    """
+    row, campaign = _campaign_for(agent_id)
+    index = _day_index(campaign, day_id)
+    stored_day = campaign["days"][index]
+    if not isinstance(patch, dict) or not patch:
+        raise HTTPException(status_code=422, detail="send at least one field to change")
+
+    unknown = sorted(set(patch) - set(DAY_EDIT_FIELDS) - {"expectedRevision"})
+    if unknown:
+        raise HTTPException(status_code=422,
+                            detail=f"these fields cannot be edited here: {', '.join(unknown)}")
+
+    expected = patch.get("expectedRevision")
+    if expected is not None:
+        try:
+            expected_int = int(expected)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="expectedRevision must be a number") from None
+        if expected_int != int(campaign.get("revision") or 0):
+            raise HTTPException(
+                status_code=409,
+                detail=f"this plan is now revision {campaign.get('revision')}; "
+                       f"you edited revision {expected_int}",
+            )
+
+    if stored_day.get("status") == "done":
+        # A finished day is a record of what happened, not a draft. Its checklist
+        # and its locks stay editable; the copy does not.
+        blocked = sorted(set(patch) - {"checklist", "locked", "expectedRevision"})
+        if blocked:
+            raise HTTPException(
+                status_code=422,
+                detail=f"day {day_id} is marked done; only its checklist and locks "
+                       f"can change ({', '.join(blocked)})",
+            )
+
+    if "locked" in patch:
+        try:
+            patch = {**patch, "locked": _normalize_locks(patch["locked"])}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    protected = _locked_field_in(patch, stored_day.get("locked"))
+    if protected:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{protected} is locked on this day; unlock it before editing",
+        )
+
+    merged = _merge_day(stored_day, patch)
+    try:
+        checked = campaign_model.validate_day(merged, index,
+                                              channels=list(campaign["settings"]["channels"]))
+    except campaign_model.CampaignError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Validation rebuilds the day from its inputs, so server-owned state is put
+    # back afterwards: the preview record and the day's identity.
+    checked["preview"] = _stale_if_changed(_agent_name(row), stored_day, checked)
+    campaign["days"][index] = checked
+    campaign["revision"] = int(campaign.get("revision") or 0) + 1
+    _campaign_save(agent_id, campaign)
+    return {"campaign": campaign}
+
+
+def _normalize_locks(value: Any) -> list[str]:
+    """A day's lock list, from either shape a client may send.
+
+    Accepts one dotted path or a list of them, drops blanks, trims stray dots and
+    caps the count. A `"."` is dropped as well as an empty string: `path_is_locked`
+    treats an entry as a prefix, and `.` (or an entry that trims down to nothing)
+    would match every path and lock the whole day with no way to see why.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        entries: list[Any] = [value]
+    elif isinstance(value, list):
+        entries = value
+    else:
+        raise ValueError("locked must be a list of field paths, or one path")
+
+    cleaned: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, str):
+            raise ValueError("each lock must be a field path like 'creative'")
+        text = entry.strip().strip(".").replace("..", ".")
+        if not text:
+            # "" and "." both mean "protect everything", which is never what a
+            # user meant toggling one field.
+            continue
+        if text not in cleaned:
+            cleaned.append(text)
+        if len(cleaned) == 12:
+            break
+    return cleaned
+
+
+def _merge_day(stored: dict, patch: dict) -> dict:
+    """Merge a partial edit into the stored day.
+
+    Objects merge one level deep so a client can send only `creative.hook`.
+    A list replaces, item by item: an item that names an `id` the day already
+    has merges into that item — which is how a ticked checklist row or a
+    placement already marked `posted` survives an unrelated save — and an item
+    without one is taken as new, so a placement for a different channel can
+    never inherit the previous channel's id by sitting in the same position.
+    """
+    merged = copy.deepcopy(stored)
+    for key, value in patch.items():
+        if key == "expectedRevision":
+            continue
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        elif isinstance(value, list):
+            prior = [item for item in (merged.get(key) or []) if isinstance(item, dict)]
+            by_id = {str(item["id"]): item for item in prior if item.get("id")}
+            by_position = prior if all(not item.get("id") for item in prior) else None
+            merged[key] = [
+                _merge_item(item, by_id, by_position, pos)
+                for pos, item in enumerate(value)
+            ]
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _merge_item(item: Any, by_id: dict, by_position: list | None, pos: int) -> Any:
+    if not isinstance(item, dict):
+        return copy.deepcopy(item)
+    base = by_id.get(str(item.get("id"))) if item.get("id") else None
+    if base is None and by_position is not None and pos < len(by_position):
+        base = by_position[pos]
+    if base is None:
+        return copy.deepcopy(item)
+    return {**base, **item}
+
+
+def _patch_paths(patch: Any, prefix: str = "") -> list[tuple[str, list[str]]]:
+    """Flatten an edit into dotted paths, so a nested lock can be checked.
+
+    `{"creative": {"hook": "..."}}` becomes `[("creative", ["creative"]),
+    ("creative.hook", ["creative", "hook"])]` — both entries matter: replacing
+    all of `creative` rewrites a locked `creative.hook` just as surely as
+    addressing the hook directly would.
+    """
+    out: list[tuple[str, list[str]]] = []
+    if isinstance(patch, dict):
+        for key, value in patch.items():
+            dotted = f"{prefix}.{key}".strip(".")
+            parts = [part for part in dotted.split(".") if part]
+            out.append((dotted, parts))
+            out.extend(_patch_paths(value, dotted))
+    elif isinstance(patch, list):
+        for item in patch:
+            out.extend(_patch_paths(item, prefix))
+    return out
+
+
+def _locked_field_in(patch: dict, locked: Any) -> str | None:
+    """The first field the patch would rewrite that a lock protects.
+
+    Both directions of overlap count: editing below a lock is caught by
+    `path_is_locked`, and replacing a whole object that contains a lock is
+    caught by the dotted comparison. A patch that only carries `locked` is the
+    agent unlocking, which is always allowed — otherwise a lock could never be
+    lifted.
+    """
+    if not isinstance(locked, list) or not locked:
+        return None
+    entries = [str(item).strip(".") for item in locked if str(item or "").strip(".")]
+    if not entries:
+        return None
+    for dotted, parts in _patch_paths({k: v for k, v in patch.items()
+                                       if k not in ("locked", "expectedRevision")}):
+        for entry in entries:
+            if dotted == entry or dotted.startswith(entry + ".") or entry.startswith(dotted + "."):
+                return dotted
+    return None
+
+
+def _stale_if_changed(agent_name: str, before: dict, after: dict) -> dict:
+    """Carry the old preview forward, relabelled stale if its inputs moved.
+
+    Only `status` changes: the file and its URLs stay, because a five-second
+    render is cheap to repeat but the agent may still want to show the clip they
+    had while the new one is drawn. A fingerprint that already differed was
+    stale before this edit, so it is not relabelled a second time.
+    """
+    preview = dict(before.get("preview") or _empty_preview())
+    if preview.get("status") in ("ready", "stale"):
+        was = preview.get("fingerprint")
+        now = campaign_model.preview_fingerprint(agent_name, after)
+        if was and now != was:
+            preview["status"] = "stale"
+    return preview
+
+
+@app.post("/api/agents/{agent_id}/campaign/days/{day_id}/status")
+def set_campaign_day_status(agent_id: str, day_id: str, req: DayStatusRequest) -> dict:
+    """Record what the agent did. Never an account connection, never a publish.
+
+    With `placementId`, only that placement moves; the day's own status is left
+    alone, because finishing one channel's post is not finishing the day.
+    """
+    _, campaign = _campaign_for(agent_id)
+    index = _day_index(campaign, day_id)
+    day = campaign["days"][index]
+
+    if req.placementId:
+        if req.status not in campaign_model.PLACEMENT_STATES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"a placement status is one of "
+                       f"{', '.join(campaign_model.PLACEMENT_STATES)}",
+            )
+        for placement in day.get("placements") or []:
+            if placement.get("id") == req.placementId:
+                placement["status"] = req.status
+                break
+        else:
+            raise HTTPException(status_code=404, detail="placement not found on this day")
+        # A placement change is progress, not a plan edit; it must not make a
+        # running generation think the plan changed underneath it.
+        campaign["revision"] = int(campaign.get("revision") or 0) + 1
+        _campaign_save(agent_id, campaign)
+        return {"campaign": campaign}
+
+    if req.status not in campaign_model.DAY_STATUS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"day status is one of {', '.join(campaign_model.DAY_STATUS)}",
+        )
+    day["status"] = req.status
+    campaign["revision"] = int(campaign.get("revision") or 0) + 1
+    _campaign_save(agent_id, campaign)
+    return {"campaign": campaign}
+
+
+# --- preview --------------------------------------------------------------- #
+
+@app.get("/api/agents/{agent_id}/campaign/days/{day_id}/preview")
+def get_campaign_preview(agent_id: str, day_id: str) -> dict:
+    _, campaign = _campaign_for(agent_id)
+    day = campaign["days"][_day_index(campaign, day_id)]
+    running = store.running_agent_job(agent_id, "agent_campaign_preview", day_id=day_id)
+    return {
+        "preview": day.get("preview") or _empty_preview(),
+        "jobId": running["id"] if running else None,
+        "jobStatus": running["status"] if running else None,
+    }
+
+
+@app.post("/api/agents/{agent_id}/campaign/days/{day_id}/preview")
+def make_campaign_preview(agent_id: str, day_id: str) -> dict:
+    """Render the five-second teaser, or hand back the one that still matches.
+
+    Three short-circuits, all before any work: an identical render already in
+    flight is joined, a ready preview with the same fingerprint is returned as
+    it stands, and only then is a job started. Each one is a wasted CPU render
+    the UI would otherwise pay for by double-clicking or reloading.
+    """
+    row, campaign = _campaign_for(agent_id)
+    index = _day_index(campaign, day_id)
+    day = campaign["days"][index]
+
+    running = store.running_agent_job(agent_id, "agent_campaign_preview", day_id=day_id)
+    if running:
+        return {"jobId": running["id"], "status": running["status"], "reused": True}
+
+    fingerprint = campaign_model.preview_fingerprint(_agent_name(row), day)
+    preview = day.get("preview") or {}
+    if preview.get("status") == "ready" and preview.get("fingerprint") == fingerprint \
+            and preview.get("videoUrl"):
+        return {"jobId": None, "status": "ready", "cached": True, "preview": preview}
+
+    if _maybe("campaign_video") is None:
+        raise HTTPException(status_code=503, detail=_hint("campaign_video"))
+
+    preview_dir = config.DATA_DIR / "previews"
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    job_id = store.new_job("agent_campaign_preview", None, None, {
+        "agentId": agent_id, "dayId": day_id, "revision": campaign.get("revision"),
+    })
+    _spawn(job_id, _run_campaign_preview, job_id, agent_id, day_id,
+           campaign_model.preview_fingerprint(_agent_name(row), day), str(preview_dir))
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_campaign_preview(job_id: str, agent_id: str, day_id: str,
+                          fingerprint: str, preview_dir: str) -> None:
+    """Render one day's teaser.
+
+    The renderer is handed a copy of the day, not the live object: `ffmpeg`
+    spawning is a background side effect and must not race an edit that lands
+    mid-render. A dirty write guard then keeps the result off a plan that moved
+    on while it rendered.
+    """
+    store.update_job(job_id, "running", result={"stage": "Drawing the teaser", "progress": 0.1})
+    row = store.get_agent(agent_id)
+    campaign = (row or {}).get("campaign")
+    if not isinstance(campaign, dict):
+        store.update_job(job_id, "failed", error="the campaign is gone")
+        return
+    try:
+        index = _day_index(campaign, day_id)
+    except HTTPException:
+        store.update_job(job_id, "failed", error="that day is no longer in the campaign")
+        return
+
+    day = copy.deepcopy(campaign["days"][index])
+    prior = day.get("preview") or {}
+    if prior.get("status") == "ready" and prior.get("fingerprint") == fingerprint:
+        # Identical work finished first — the second click or a second tab
+        # already drew this exact file.
+        store.update_job(job_id, "done", result={"stage": "Done", "progress": 1.0,
+                                                 "preview": prior})
+        return
+
+    renderer = _maybe("campaign_video")
+    if renderer is None:
+        store.update_job(job_id, "failed", error=_hint("campaign_video"))
+        return
+
+    # Show the in-flight state on the day so a second tab (or a reload) sees
+    # "rendering" instead of the previous preview with no sign of the job. The
+    # last good file is kept, so the player still has something to show.
+    _set_preview(agent_id, day_id, {"status": "rendering", "fingerprint": fingerprint},
+                 touch=False)
+
+    try:
+        # Positional, deliberately: the renderer's third parameter is the only
+        # one whose name is not agreed across the workstreams.
+        result = renderer.render_preview(day, _agent_name(row), Path(preview_dir))
+        if not isinstance(result, dict) or not result.get("videoPath"):
+            raise RuntimeError("the renderer returned no video")
+        video_path = Path(result["videoPath"])
+        poster_path = Path(result["posterPath"]) if result.get("posterPath") else None
+        preview = {
+            "previewId": result.get("previewId") or video_path.stem,
+            "status": "ready",
+            "mode": result.get("mode") or campaign_model.PREVIEW_MODE,
+            "label": result.get("label") or campaign_model.PREVIEW_LABEL,
+            "videoUrl": store.media_url(str(video_path)),
+            "posterUrl": store.media_url(str(poster_path)) if poster_path else None,
+            "seconds": result.get("seconds"),
+            "width": result.get("width"),
+            "height": result.get("height"),
+            "fps": result.get("fps"),
+            "fingerprint": result.get("fingerprint") or fingerprint,
+            "createdAt": time.time(),
+            "error": None,
+            "cards": result.get("cards") or [],
+        }
+    except Exception as exc:  # noqa: BLE001 - a failed render is a shown error
+        traceback.print_exc()
+        message = _preview_error(exc)
+        _set_preview(agent_id, day_id, {"status": "failed", "fingerprint": fingerprint,
+                                        "error": message}, touch=False)
+        store.update_job(job_id, "failed", error=message)
+        return
+
+    _set_preview(agent_id, day_id, preview, touch=False)
+    store.update_job(job_id, "done", result={"stage": "Done", "progress": 1.0,
+                                             "preview": preview})
+
+
+def _preview_error(exc: Exception) -> str:
+    """Turn a renderer failure into something the agent can act on."""
+    text = str(exc).strip() or exc.__class__.__name__
+    lowered = text.lower()
+    if "ffmpeg" in lowered and ("not found" in lowered or "no such file" in lowered):
+        return "ffmpeg is not installed on the server, so a preview cannot be drawn"
+    if "timeout" in lowered or "timed out" in lowered:
+        return "the preview took too long to render; try again"
+    return text[:400]
+
+
+def _set_preview(agent_id: str, day_id: str, changes: dict, *, touch: bool) -> None:
+    """Update only the day's preview, under the store's lock.
+
+    Two properties come from the read-modify-write. Concurrent preview jobs stay
+    safe, because each write starts from whatever is stored and so carries the
+    other day's finished render. And a failure is never destructive: only the
+    keys in `changes` move, so a failed re-render keeps `videoUrl` and
+    `posterUrl` of the last good file while its `status` says it is out of date
+    — the UI can still play what used to work.
+    """
+    def mutate(campaign: dict) -> bool:
+        days = campaign.get("days") or []
+        for day in days:
+            if isinstance(day, dict) and day.get("id") == day_id:
+                day["preview"] = {**_empty_preview(), **(day.get("preview") or {}), **changes}
+                return True
+        return False  # the day is gone; nothing to write
+
+    store.update_agent_campaign(agent_id, mutate, touch=touch)
+
+
+# --- checkpoints ----------------------------------------------------------- #
+
+@app.post("/api/agents/{agent_id}/campaign/checkpoints")
+def submit_campaign_checkpoint(agent_id: str, req: CheckpointRequest) -> dict:
+    """Record one results window and the change since the previous one.
+
+    Submitting the same day twice replaces it: a typo corrected five minutes
+    later must not become a second data point, or every later delta would be
+    measured against the mistake.
+    """
+    row, campaign = _campaign_for(agent_id)
+    try:
+        checkpoint = campaign_model.normalize_checkpoint(
+            {"day": req.day, "metrics": req.metrics, "observations": req.observations},
+            campaign=campaign,
+        )
+    except campaign_model.CampaignError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    checkpoints = [c for c in (campaign.get("checkpoints") or []) if isinstance(c, dict)]
+    previous = _previous_checkpoint(checkpoints, checkpoint["day"])
+    replaced = any(int(c.get("day") or 0) == checkpoint["day"] for c in checkpoints)
+    checkpoints = [c for c in checkpoints if int(c.get("day") or 0) != checkpoint["day"]]
+    checkpoints.append(checkpoint)
+    checkpoints.sort(key=lambda c: int(c.get("day") or 0))
+    campaign["checkpoints"] = checkpoints
+
+    deltas = campaign_model.compare_windows(previous, checkpoint)
+    campaign["revision"] = int(campaign.get("revision") or 0) + 1
+    _campaign_save(agent_id, campaign)
+    return {"campaign": campaign, "deltas": deltas, "replaced": replaced}
+
+
+def _previous_checkpoint(checkpoints: list[dict], day: int) -> dict | None:
+    """The latest earlier window. Same-day submissions are not a baseline."""
+    earlier = [c for c in checkpoints if int(c.get("day") or 0) < day]
+    if not earlier:
+        return None
+    return max(earlier, key=lambda c: int(c.get("day") or 0))
+
+
+# --- proposals ------------------------------------------------------------- #
+
+@app.post("/api/agents/{agent_id}/campaign/proposal")
+def make_campaign_proposal(agent_id: str, req: ProposalRequest) -> dict:
+    """Ask for a revision of the remaining days, given what the results show.
+
+    A proposal is stored, never applied: the agent sees the current and the
+    proposed text side by side and accepts a subset. So the model call is safe
+    to run whenever it is asked for, and a bad answer costs nothing but a retry.
+    """
+    _, campaign = _campaign_for(agent_id)
+    if req.day >= len(campaign["days"]):
+        raise HTTPException(status_code=422, detail="no campaign days remain to revise")
+    if req.day not in campaign_model.REVIEW_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"a revision is offered on days "
+                   f"{', '.join(str(d) for d in campaign_model.REVIEW_DAYS)}",
+        )
+    if not any(int(c.get("day") or 0) == req.day
+               for c in (campaign.get("checkpoints") or []) if isinstance(c, dict)):
+        raise HTTPException(
+            status_code=422,
+            detail=f"enter the day {req.day} results first — a revision needs evidence",
+        )
+
+    running = store.running_agent_job(agent_id, "agent_campaign_proposal")
+    if running:
+        return {"jobId": running["id"], "status": running["status"], "reused": True}
+
+    if _maybe("campaign_planner") is None:
+        raise HTTPException(status_code=503, detail=_hint("campaign_planner"))
+
+    job_id = store.new_job("agent_campaign_proposal", None, None,
+                           {"agentId": agent_id, "day": req.day})
+    _spawn(job_id, _run_campaign_proposal, job_id, agent_id, req.day)
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_campaign_proposal(job_id: str, agent_id: str, day: int) -> None:
+    store.update_job(job_id, "running", result={"stage": "Reading your results", "progress": 0.1})
+    row = store.get_agent(agent_id)
+    campaign = (row or {}).get("campaign")
+    if not isinstance(campaign, dict):
+        store.update_job(job_id, "failed", error="the campaign is gone")
+        return
+    started_from = float(campaign.get("updatedAt") or 0.0)
+
+    planner = _maybe("campaign_planner")
+    if planner is None:
+        store.update_job(job_id, "failed", error=_hint("campaign_planner"))
+        return
+    if not callable(getattr(planner, "build_proposal", None)):
+        # The planner exists but this build of it predates revisions. Saying so
+        # points at the one missing function instead of the whole module.
+        store.update_job(job_id, "failed",
+                         error="Revisions are not available in this build — the "
+                               "planner has no proposal step yet")
+        return
+
+    try:
+        proposal = planner.build_proposal(copy.deepcopy(campaign), day)
+        proposal = _validated_proposal(proposal, campaign, day)
+    except campaign_model.CampaignError as exc:
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+    except Exception as exc:  # noqa: BLE001 - a gateway failure is a message
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+
+    fresh = store.get_agent(agent_id)
+    latest = (fresh or {}).get("campaign")
+    if not isinstance(latest, dict):
+        store.update_job(job_id, "failed", error="the campaign is gone")
+        return
+    latest["proposal"] = proposal
+    if not store.set_agent_campaign(agent_id, latest, not_newer_than=started_from):
+        store.update_job(job_id, "done", result={
+            "stage": "Kept your newer edits", "progress": 1.0, "discarded": True})
+        return
+    store.update_job(job_id, "done", result={
+        "stage": "Done", "progress": 1.0, "proposal": proposal,
+        "campaign": latest,
+    })
+
+
+def _validated_proposal(raw: Any, campaign: dict, day: int) -> dict:
+    """Keep only changes that still point at something real.
+
+    A path that does not resolve would make "current" disagree with the plan and
+    an apply would write into a hole. Dropping the change is better than
+    rejecting the whole proposal: the model typically gets most of them right.
+    """
+    if not isinstance(raw, dict):
+        raise campaign_model.CampaignError("the planner returned no proposal")
+    changes: list[dict] = []
+    dropped: list[dict] = []
+    for item in raw.get("changes") or []:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("path")
+        if isinstance(path, str):
+            path = _parse_path(path)
+        if not path:
+            dropped.append({"path": item.get("path"), "reason": "it cannot be read as a path"})
+            continue
+        current = campaign_model.resolve_path(campaign, path)
+        if current is campaign_model._MISSING:
+            dropped.append({"path": path, "reason": "this field is not in the plan"})
+            continue
+        locked = campaign_model.campaign_path_locked(campaign, path)
+        changes.append({
+            "path": path,
+            "current": current if current is not campaign_model._MISSING else None,
+            "proposed": item.get("proposed"),
+            "label": campaign_model.clean_text(item.get("label"), 80),
+            "reason": campaign_model.clean_text(item.get("reason"), 400),
+            "locked": locked,
+        })
+    if not changes:
+        raise campaign_model.CampaignError(
+            "the planner proposed no usable changes; keep the current plan"
+        )
+    # `forDay` is the earliest day the proposal actually touches, derived from
+    # the surviving changes rather than copied from the checkpoint day: the
+    # planner's own value is computed before any change is dropped, so a proposal
+    # whose only day-7 change was rejected would otherwise claim to start at 7.
+    # The UI compares it against today's date to say "this is ahead of you".
+    affected = sorted({item["path"][1] + 1 for item in changes
+                       if len(item["path"]) > 1 and isinstance(item["path"][1], int)})
+    proposal = {
+        "id": campaign_model.clean_text(raw.get("id"), 40) or f"p-{int(time.time())}",
+        "at": time.time(),
+        "forDay": affected[0] if affected else day,
+        "observation": campaign_model.clean_text(raw.get("observation"), 800),
+        "hypothesis": campaign_model.clean_text(raw.get("hypothesis"), 600),
+        "evidence": [
+            {"label": campaign_model.clean_text(e.get("label"), 240),
+             "source": campaign_model.clean_text(e.get("source"), 80) or "agent-entered"}
+            for e in (raw.get("evidence") or [])[:6] if isinstance(e, dict)
+        ],
+        "changes": changes,
+        "affectedDays": affected,
+        "note": campaign_model.clean_text(raw.get("note"), 600),
+        "dropped": dropped,
+    }
+    return proposal
+
+
+def _parse_path(text: str) -> list | None:
+    """`days.7.creative.hook` -> `["days", 7, "creative", "hook"]`.
+
+    A path is a list of dotted tokens; `None` means "not a path at all" and an
+    empty list means the same. Callers check both, because a model that answers
+    with `""` for a field it could not fill must not become a no-op change.
+    """
+    parts: list = []
+    for chunk in str(text or "").split("."):
+        if not chunk:
+            return None
+        parts.append(int(chunk) if chunk.isdigit() else chunk)
+    return parts or None
+
+
+@app.post("/api/agents/{agent_id}/campaign/proposal/apply")
+def apply_campaign_proposal(agent_id: str, body: dict = Body(...)) -> dict:
+    """Apply only the accepted, unlocked, future-dated changes.
+
+    Three things are refused, each for a different reason and each reported
+    separately, because the UI has to explain an accepted line that did not
+    change: a locked path, a day that is already finished (applying to it would
+    rewrite a record of what happened), and a path that no longer exists.
+    """
+    _, campaign = _campaign_for(agent_id)
+    proposal = campaign.get("proposal")
+    if not isinstance(proposal, dict):
+        raise HTTPException(status_code=404, detail="there is no proposal to apply")
+
+    accepted = _accepted_list(body.get("accepted"))
+    if not accepted:
+        raise HTTPException(status_code=422,
+                            detail="send the changes you accept, as dotted paths")
+
+    changes = {
+        ".".join(str(part) for part in item["path"]): item
+        for item in (proposal.get("changes") or [])
+        if isinstance(item, dict) and isinstance(item.get("path"), list)
+    }
+    applied: list[dict] = []
+    skipped: list[dict] = []
+    for dotted in accepted:
+        change = changes.get(dotted)
+        path = _parse_path(dotted)
+        if change is None or path is None:
+            skipped.append({"path": dotted, "reason": "not part of this proposal"})
+            continue
+        if campaign_model.campaign_path_locked(campaign, path):
+            skipped.append({"path": dotted, "reason": "locked"})
+            continue
+        if _day_is_finished(path, campaign):
+            skipped.append({"path": dotted, "reason": "that day is already done"})
+            continue
+        if not campaign_model.set_path(campaign, path, change.get("proposed")):
+            skipped.append({"path": dotted, "reason": "this field is not in the plan"})
+            continue
+        applied.append({"path": dotted, "value": change.get("proposed")})
+
+    if not applied:
+        # Nothing landed, so this is not a revision: leave the plan and the
+        # proposal exactly as they were and let the UI explain the skips.
+        return {"campaign": campaign, "applied": [], "skipped": skipped}
+
+    # An applied change to a publishing day invalidates its teaser. Rehashed
+    # here rather than trusting the proposal to list the days it moved.
+    for index, day in enumerate(campaign["days"]):
+        if not any(_path_hits_day(item["path"], index) for item in applied):
+            continue
+        if (day.get("preview") or {}).get("status") in ("ready", "stale"):
+            day["preview"] = {**_empty_preview(), **day["preview"], "status": "stale"}
+
+    campaign["revision"] = int(campaign.get("revision") or 0) + 1
+    campaign.setdefault("revisions", []).append({
+        "at": time.time(),
+        "revision": campaign["revision"],
+        "proposalId": proposal.get("id"),
+        "forDay": proposal.get("forDay"),
+        "applied": [item["path"] for item in applied],
+        "skipped": [item["path"] for item in skipped],
+    })
+    campaign["proposal"] = None
+    _campaign_save(agent_id, campaign)
+    return {"campaign": campaign, "applied": applied, "skipped": skipped}
+
+
+def _day_is_finished(path: list, campaign: dict) -> bool:
+    """A finished day is a record of what happened, so a revision never rewrites it.
+
+    Deliberately only `status == "done"`, not "any day at or before the
+    checkpoint": the planner's own `forDay` is the earliest day it proposes to
+    change, so comparing against it would skip the proposal's own first change.
+    The planner already refuses to propose anything before the checkpoint.
+    """
+    if len(path) < 2 or path[0] != "days" or not isinstance(path[1], int):
+        return False
+    days = campaign.get("days") or []
+    if not 0 <= path[1] < len(days):
+        return False
+    return days[path[1]].get("status") == "done"
+
+
+def _path_hits_day(path: list, index: int) -> bool:
+    return len(path) > 1 and path[0] == "days" and path[1] == index
+
+
+@app.delete("/api/agents/{agent_id}/campaign/proposal")
+def dismiss_campaign_proposal(agent_id: str) -> dict:
+    """Keep the current plan. The suggestion is discarded, the plan is untouched."""
+    _, campaign = _campaign_for(agent_id)
+    campaign["proposal"] = None
+    _campaign_save(agent_id, campaign)
+    return {"campaign": campaign}
+
+
+@app.post("/api/agents/{agent_id}/campaign/settings")
+def update_campaign_settings(agent_id: str, body: dict = Body(...)) -> dict:
+    """Change the schedule settings without regenerating the plan.
+
+    This is the "I have 20 minutes, not 40" and "start Monday" control. Only the
+    settings and the derived dates move: the audit and the strategy were written
+    from evidence a settings change does not re-earn, and each day's copy is
+    still about the same subject on a different calendar date.
+    """
+    row, campaign = _campaign_for(agent_id)
+    basis = {**(campaign.get("settingsInput") or campaign.get("settings") or {}),
+             **(body if isinstance(body, dict) else {})}
+    try:
+        settings = campaign_model.normalize_settings(
+            basis,
+            agents_area=", ".join(p for p in (row.get("city"), row.get("state")) if p),
+            handles=campaign_model.default_settings(row).get("handles") or {},
+        )
+    except campaign_model.CampaignError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if settings["startDate"] != (campaign.get("settings") or {}).get("startDate"):
+        dates = campaign_model.dates_for(settings["startDate"])
+        for index, day in enumerate(campaign["days"]):
+            day["date"] = dates[index]
+            day["weekday"] = campaign_model.weekday_name(dates[index])
+        campaign["milestones"] = [
+            {"day": d, "label": campaign_model._milestone_label(d), "date": dates[d - 1]}
+            for d in campaign_model.REVIEW_DAYS
+        ]
+    campaign["settings"] = settings
+    campaign["settingsInput"] = basis
+    campaign["revision"] = int(campaign.get("revision") or 0) + 1
+    _campaign_save(agent_id, campaign)
+    return {"campaign": campaign}
+
+
+# --- export ---------------------------------------------------------------- #
+
+
+@app.get("/api/agents/{agent_id}/campaign/export", response_class=HTMLResponse)
+def export_agent_campaign(agent_id: str, download: bool = False):
+    """The whole campaign as one printable page.
+
+    Same headers as the legacy document route: the export is a self-contained
+    file opened from disk, so nothing in it may reach the network or navigate
+    the tab it is rendered in.
+    """
+    row, campaign = _campaign_for(agent_id)
+    exporter = _maybe("campaign_export")
+    if exporter is None:
+        raise HTTPException(status_code=503, detail=_hint("campaign_export"))
+    content = exporter.render_campaign_html(campaign, agent_payload(row))
+    headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; sandbox allow-popups allow-popups-to-escape-sandbox",
+               "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+    if download:
+        stamp = (campaign.get("settings") or {}).get("startDate") or "campaign"
+        headers["Content-Disposition"] = \
+            f'attachment; filename="14-day-campaign-{stamp}.html"'
+    return HTMLResponse(content, headers=headers)
 
 
 # --------------------------------------------------------------------------- #

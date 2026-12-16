@@ -350,6 +350,10 @@ function ProfileView({
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Bumped by the "Open campaign" shortcut. AgentMarketing watches it, so one
+  // control can open the workspace and move focus there from the page top.
+  const [campaignSignal, setCampaignSignal] = useState(0);
+
   // The dossier is its own job and its own poll: it costs nothing to run, so it
   // runs on demand and can be rebuilt without re-buying the presence scrape.
   const [dossierRunning, setDossierRunning] = useState(false);
@@ -589,6 +593,38 @@ function ProfileView({
         </div>
       </Panel>
 
+      {/* The campaign is what the agent opens this page for, so it gets the one
+          filled action and sits directly under the name rather than after the
+          research. Gated on the same condition as the workspace itself: before
+          anything is pulled there is no campaign to open, and a shortcut that
+          scrolls to nothing is worse than no shortcut. */}
+      {(agent.dossier || p || s) && (
+        <div className="panel flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+          <div className="min-w-0">
+            <p className="text-[13px] font-medium">Your 14-day campaign</p>
+            <p className="mt-0.5 text-[11.5px] leading-snug text-muted">
+              Today’s task, the exact words, a real five-second preview and a place to record
+              what happened.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-campaign-shortcut
+            onClick={() => {
+              setCampaignSignal((value) => value + 1);
+              window.setTimeout(() => {
+                document
+                  .getElementById("campaign-workspace")
+                  ?.scrollIntoView({ block: "start", behavior: "smooth" });
+              }, 40);
+            }}
+            className="btn btn-primary h-10 shrink-0 px-4 text-[12.5px]"
+          >
+            Open campaign
+          </button>
+        </div>
+      )}
+
       {partial.length > 0 && (
         <Alert tone="warn" role="status">
           {partial.map((line) => (
@@ -688,7 +724,7 @@ function ProfileView({
       )}
 
       {agent.dossier || p || s ? (
-        <AgentMarketing key={agent.id} agentId={agent.id} />
+        <AgentMarketing key={agent.id} agent={agent} openSignal={campaignSignal} />
       ) : null}
 
       {/* Provenance -------------------------------------------------------- */}
@@ -992,6 +1028,14 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
           {p.stats.sampleSize > 0 && (
             <span className="text-[10.5px] text-muted">
               Medians across {p.stats.sampleSize} sampled closings
+            </span>
+          )}
+          {/* The "+" is only visible as a glyph on the tile, so say what it
+              means in words too — otherwise a floor reads as a precise total. */}
+          {floored && (
+            <span className="text-[10.5px] text-muted">
+              Closed is at least that figure: one side was counted from a sample,
+              not a headline total.
             </span>
           )}
           {restWarnings.length > 0 && (

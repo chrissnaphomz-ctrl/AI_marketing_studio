@@ -123,6 +123,9 @@ MIGRATIONS: list[tuple[str, str]] = [
     ("agents", "dossier TEXT"),
     ("agents", "dossier_fetched_at REAL"),
     ("agents", "dossier_error TEXT"),
+    # The 14-day campaign is additive: `marketing` keeps the legacy website and
+    # strategy payload, so an existing profile still renders its documents.
+    ("agents", "campaign TEXT"),
 ]
 
 
@@ -271,6 +274,24 @@ def update_job(job_id: str, status: str, *, result: dict | None = None,
         )
 
 
+def fail_orphaned_jobs(reason: str = "interrupted by a service restart") -> int:
+    """Settle jobs whose worker thread died with the previous process.
+
+    Every job runs on a daemon thread inside this process, so a row still
+    `queued` or `running` at process start cannot have a live worker: the
+    thread went down with the old process (a `--reload` restart, a crash, an
+    OOM kill). Left alone the row reads `running` forever and the UI polls a
+    spinner that never resolves; marking it failed lets the page offer a retry.
+    """
+    with _lock, _connect() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET status = 'failed', error = COALESCE(error, ?), "
+            "updated_at = ? WHERE status IN ('queued', 'running')",
+            (reason, time.time()),
+        )
+        return cur.rowcount
+
+
 def get_job(job_id: str) -> dict | None:
     rows = _rows("SELECT * FROM jobs WHERE id = ?", (job_id,))
     if not rows:
@@ -307,7 +328,13 @@ def running_dossier_job(agent_id: str) -> dict | None:
     return running_agent_job(agent_id, "agent_dossier")
 
 
-def running_agent_job(agent_id: str, kind: str) -> dict | None:
+def running_agent_job(agent_id: str, kind: str, *, day_id: str | None = None) -> dict | None:
+    """The agent's in-flight job of `kind`, optionally for one campaign day.
+
+    Preview renders are per day, and two days may render at once, so a caller
+    that needs "the job for day 2" cannot use the newest row of the kind: it
+    would reuse day 3's render and never draw day 2's.
+    """
     rows = _rows(
         "SELECT id, kind, status, request, error, created_at, updated_at FROM jobs "
         "WHERE kind = ? AND status IN ('queued', 'running') "
@@ -319,9 +346,12 @@ def running_agent_job(agent_id: str, kind: str) -> dict | None:
             request = json.loads(row.get("request") or "{}")
         except json.JSONDecodeError:
             continue
-        if isinstance(request, dict) and request.get("agentId") == agent_id:
-            row["request"] = request
-            return row
+        if not isinstance(request, dict) or request.get("agentId") != agent_id:
+            continue
+        if day_id is not None and request.get("dayId") != day_id:
+            continue
+        row["request"] = request
+        return row
     return None
 
 
@@ -423,7 +453,7 @@ def _agent_row(rows: list[dict]) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    for key in ("mls_codes", "boards", "mls", "social", "dossier", "marketing"):
+    for key in ("mls_codes", "boards", "mls", "social", "dossier", "marketing", "campaign"):
         if row.get(key):
             try:
                 row[key] = json.loads(row[key])
@@ -505,6 +535,74 @@ def set_agent_marketing(agent_id: str, payload: dict) -> None:
             "UPDATE agents SET marketing = ?, updated_at = ? WHERE id = ?",
             (json.dumps(payload), time.time(), agent_id),
         )
+
+
+def set_agent_campaign(agent_id: str, payload: dict, *, not_newer_than: float | None = None,
+                       touch: bool = True) -> bool:
+    """Persist the 14-day campaign. Returns False when the write was refused.
+
+    `not_newer_than` is the `updatedAt` the caller saw before it started. A
+    campaign job runs for a minute or more while the page stays editable, and a
+    preview render finishes on its own schedule, so a blind write erases an edit
+    made after that work began. The guard is one conditional UPDATE rather than
+    read-then-write: two threads that both read the same row would both write,
+    which is exactly the race this has to lose.
+
+    `touch=False` leaves `updatedAt` alone. Preview state is not a plan edit, so
+    writing it must not look like a newer revision to a running plan job.
+    """
+    now = time.time()
+    body = dict(payload)
+    if touch:
+        body["updatedAt"] = now
+    with _lock, _connect() as conn:
+        if not_newer_than is None:
+            cur = conn.execute(
+                "UPDATE agents SET campaign = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(body), now, agent_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE agents SET campaign = ?, updated_at = ? WHERE id = ? AND "
+                "(campaign IS NULL OR json_extract(campaign, '$.updatedAt') IS NULL "
+                " OR json_extract(campaign, '$.updatedAt') <= ?)",
+                (json.dumps(body), now, agent_id, not_newer_than),
+            )
+        return cur.rowcount > 0
+
+
+def update_agent_campaign(agent_id: str, mutate, *, touch: bool = True) -> dict | None:
+    """Read, mutate and write the campaign under one lock.
+
+    Needed because a preview render writes one day's `preview` while another
+    render, an edit or a checkpoint may be writing the same row. A read outside
+    the lock followed by a write inside it loses whichever change landed in
+    between — and the loser here is a finished render, which costs seconds of
+    CPU to redo and looks like a bug to the agent who just watched it complete.
+
+    `mutate` receives the campaign dict and edits it in place; returning False
+    from it aborts the write. Returns the stored campaign, or None when there is
+    none or the mutation declined.
+    """
+    now = time.time()
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT campaign FROM agents WHERE id = ?",
+                           (agent_id,)).fetchone()
+        if not row or not row["campaign"]:
+            return None
+        try:
+            campaign = json.loads(row["campaign"])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(campaign, dict):
+            return None
+        if mutate(campaign) is False:
+            return None
+        if touch:
+            campaign["updatedAt"] = now
+        conn.execute("UPDATE agents SET campaign = ?, updated_at = ? WHERE id = ?",
+                     (json.dumps(campaign), now, agent_id))
+        return campaign
 
 
 def set_agent_dossier(agent_id: str, payload: dict | None, error: str | None) -> None:

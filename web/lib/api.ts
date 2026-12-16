@@ -1,9 +1,18 @@
 import type {
   AgentCandidate,
   AgentPayload,
+  Campaign,
+  CampaignBuild,
+  CampaignDayStatus,
+  CampaignSettings,
   CopyResult,
   Job,
   ListingDetail,
+  MetricDelta,
+  MetricRow,
+  PlacementStatus,
+  PreviewLookup,
+  ProposalApply,
   RecentListing,
   Reel,
 } from "./types";
@@ -201,6 +210,129 @@ export const api = {
   clearAgent() {
     return request<{ ok: boolean }>("/api/agents/current", { method: "DELETE" });
   },
+
+  // --- 14-day campaign (docs/CAMPAIGN-CONTRACT.md) -------------------------
+
+  /**
+   * `jobId` is set when a generation is already running for this agent, so a
+   * reload can reattach instead of starting a second build.
+   */
+  campaign(agentId: string) {
+    return request<{ campaign: Campaign | null; jobId: string | null; proposalJobId: string | null }>(
+      campaignBase(agentId),
+    );
+  },
+
+  /** Either `{jobId, status}` to poll, or the cached `{campaign, cached:true}`. */
+  makeCampaign(
+    agentId: string,
+    body: { refresh?: boolean; settings?: Partial<CampaignSettings> } = {},
+  ) {
+    return request<CampaignBuild>(campaignBase(agentId), {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+
+  saveDay(
+    agentId: string,
+    dayId: string,
+    patch: Record<string, unknown>,
+    expectedRevision: number,
+  ) {
+    return request<{ campaign: Campaign }>(
+      `${campaignBase(agentId)}/days/${encodeURIComponent(dayId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ ...patch, expectedRevision }),
+      },
+    );
+  },
+
+  /**
+   * One route carries both records: no `placementId` sets the day's own
+   * planned/done/skipped, a `placementId` sets that channel's manual post
+   * status. They are the same kind of edit, so the contract keeps one route.
+   */
+  setDayStatus(
+    agentId: string,
+    dayId: string,
+    status: CampaignDayStatus | PlacementStatus,
+    placementId?: string,
+  ) {
+    return request<{ campaign: Campaign }>(
+      `${campaignBase(agentId)}/days/${encodeURIComponent(dayId)}/status`,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          placementId ? { status, placementId } : { status },
+        ),
+      },
+    );
+  },
+
+  startPreview(agentId: string, dayId: string) {
+    return request<{ jobId: string; status: string }>(
+      `${campaignBase(agentId)}/days/${encodeURIComponent(dayId)}/preview`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  },
+
+  preview(agentId: string, dayId: string) {
+    return request<PreviewLookup>(
+      `${campaignBase(agentId)}/days/${encodeURIComponent(dayId)}/preview`,
+    );
+  },
+
+  addCheckpoint(
+    agentId: string,
+    body: { day: number; metrics: MetricRow[]; observations: string },
+  ) {
+    return request<{ campaign: Campaign; deltas: MetricDelta[] }>(
+      `${campaignBase(agentId)}/checkpoints`,
+      { method: "POST", body: JSON.stringify(body) },
+    );
+  },
+
+  makeProposal(agentId: string, day: number) {
+    return request<CampaignBuild>(`${campaignBase(agentId)}/proposal`, {
+      method: "POST",
+      body: JSON.stringify({ day }),
+    });
+  },
+
+  applyProposal(agentId: string, accepted: string[]) {
+    return request<ProposalApply>(`${campaignBase(agentId)}/proposal/apply`, {
+      method: "POST",
+      body: JSON.stringify({ accepted }),
+    });
+  },
+
+  dismissProposal(agentId: string) {
+    return request<{ campaign: Campaign }>(`${campaignBase(agentId)}/proposal`, {
+      method: "DELETE",
+    });
+  },
+
+  /**
+   * Change the schedule without regenerating: only settings and the derived
+   * dates move, so saved day copy is kept. A rebuild would replace it.
+   */
+  saveSettings(agentId: string, settings: Partial<CampaignSettings>) {
+    return request<{ campaign: Campaign }>(`${campaignBase(agentId)}/settings`, {
+      method: "POST",
+      body: JSON.stringify(settings),
+    });
+  },
+
+  /** The campaign as a self-contained HTML page. */
+  campaignExportUrl(agentId: string, download = false) {
+    return `${campaignBase(agentId)}/export${download ? "?download=true" : ""}`;
+  },
 };
+
+function campaignBase(agentId: string): string {
+  return `/api/agents/${encodeURIComponent(agentId)}/campaign`;
+}
 
 export { ApiError };

@@ -84,8 +84,13 @@ def chat(messages: list[dict], *, model: str | None = None, temperature: float =
     except (KeyError, IndexError) as exc:
         raise GatewayError(f"unexpected text model reply: {json.dumps(body)[:300]}") from exc
 
+    finish = choice.get("finish_reason")
+    if finish == "length":
+        raise GatewayError(
+            f"text model response was truncated at the {max_tokens}-token limit. "
+            "Raise max_tokens or request a smaller response."
+        )
     if not content.strip():
-        finish = choice.get("finish_reason")
         reasoning = len(choice["message"].get("reasoning") or "")
         raise GatewayError(
             f"text model returned no content (finish_reason={finish}, "

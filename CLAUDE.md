@@ -18,9 +18,17 @@ Only `README.md` is tracked in git; everything else (`CLAUDE.md`, `PLATFORM.md`,
 
 - `api/` — FastAPI + SQLite. `mls.py` wraps the MLS endpoints (same envelope quirks as
   `image_test/test_mls_address.py`), `gateway.py` talks to the OpenAI-compatible gateway
-  for both the text models and `gpt-image-2`, `app.py` exposes lookup / describe / edit /
-  reel, `video.py` plans the reel script and renders it with `ffmpeg`, `store.py` persists
-  listings, photos, copy, jobs and reels under `data/`.
+  and `research.py` hosts the Claude-directed MCP research loop. `mcp_web.py`
+  exposes self-hosted SearXNG as a local MCP tool; `research_mcp.py` combines it
+  with the official `mcp-server-fetch` stdio server and optional trusted servers.
+  for both the text models and `gpt-image-2`, `agent.py` resolves an agent by name on v3
+  and fetches their closed sales on v2, `monid.py` is the billed Monid broker transport
+  (`run` / free `inspect`, paid-call log), `social.py` derives online presence from public
+  pages with no licensed data, `dossier.py` writes the cited public-record profile
+  (SearXNG + page reads + two model passes, no Monid call), `app.py` exposes
+  lookup / describe / edit / reel / agents,
+  `video.py` plans the reel script and renders it with `ffmpeg`, `store.py` persists
+  listings, photos, copy, jobs, reels, agent searches and the current profile under `data/`.
 - `web/` — Next.js 16 App Router. Next rewrites `/api/*` and `/media/*` to the Python
   service; **server components must call the absolute origin** (`API_ORIGIN`, default
   `http://127.0.0.1:8000`) because Node `fetch` rejects relative URLs — using one from a
@@ -32,9 +40,12 @@ Only `README.md` is tracked in git; everything else (`CLAUDE.md`, `PLATFORM.md`,
   2026-12-15 — forcing a reload mid-request reproduces it; 12/20/35/50 s idle gaps do not).
   `web/lib/api.ts` retries once when a 5xx body is not JSON: the API always answers errors
   as JSON `{"detail": ...}`, so a non-JSON 5xx can only be the proxy page.
-- Image edits and reel renders run as background jobs (`jobs` table +
-  `GET /api/jobs/{id}`), because one edit takes 80-310 s and a five-scene reel about 22-24 s
-  of CPU. The UI polls (3 s / 2 s) and reattaches after a reload.
+- Image edits, reel renders and agent enrichment run as background jobs (`jobs` table +
+  `GET /api/jobs/{id}`), because one edit takes 80-310 s, a five-scene reel about 22-24 s
+  of CPU, and the agent's Monid presence 25-57 s. The UI polls (3 s / 2 s) and reattaches
+  after a reload. Agent enrichment is the one job that can write a partial result: each
+  half records its own error and the job still ends `done` unless both failed, so the UI
+  can say which half is stale.
 
 Three gateway traps that cost real debugging time: an `openai/gpt-6.x` reply is mostly
 hidden reasoning, so a small `max_tokens` returns `content: ""` with
@@ -101,6 +112,8 @@ Artifacts: `01_mls_search.json`, `02_mls_detail_NN_<id>.json`, `03_mls_detail_by
   - **Latency is minutes, not seconds.** `quality=low` ranged 80-175 s, `medium` 309 s, with wide variance for identical requests; the first successful `enhance_images.py` run logged 745 s because two attempts died as `ConnectionError` before the third returned an image. The old 180 s timeout killed every medium-quality run; the default is now 600 s. Timeout still aborts the run (no retry); network/408/409/429/5xx retry twice. `check_size()` enforces the documented size limits before any call, and `--background transparent` is rejected with `--format jpeg` — which can no longer happen, since png is the only format.
 - **`gpt-image-2` documents only three sizes** — `1024x1024`, `1536x1024`, `1024x1536` — and `quality` `low|medium|high`. The gateway accepts `auto` for both and for `background`, but the output size follows the source photo's aspect ratio regardless (see the previous bullet). `gpt-image-2-medium` is a Hermes label, not a model id. The wider `quality`/`size` ranges in `claude/context/gpt_image_generation.md` belong to the 2.5/2.6 models.
 - **`final_image/logs/` mixes three implementations.** The 2026-12-03 11:40 log came from the superseded OpenAI path and contains a masked key fragment. Read `image_test/final_image/logs/README.md` before interpreting logs.
+- **v2 and v3 MLS are both in use, permanently, and neither can do the other's job.** `listing_agent_name` / `selling_agent_name` exist only on `/v3/MLSSearch` — v2 has no agent-name filter — and `sold_date_min` is on v3's `UNSUPPORTED_FILTER` list (400) while documented and working on v2. So `api/agent.py` resolves on v3 and fetches the portfolio on v2 (ADR-005). Do not consolidate one onto the other; it is not a migration in progress. v3 also has a different row shape: `emails[]`/`phones[]`/`name` instead of `email`/`phone`/`fullName`, no `mlsAgentId`, and candidates arrive in `warnings[].matches[]` rather than `data[]`.
+- **`null` is "not checked", `0` is "checked and zero".** A presence field from `api/social.py` is `null` when its source never answered, and the UI prints the reason from `notes` ("Not checked", "Not found", "Couldn't check") rather than a zero; `portfolio.counts` is `{seller, buyer}` with a `null` side when the call cap hit before counting, and the total then renders as a floor with a trailing `+`. Never default either to `0`, and never render `matchedKey: null` as "0 closings". The dossier carries the same distinction for pages: `failed[]` is "could not read", `unattributed[]` is "named the agent but nothing else about them" (a namesake), and neither may be described as "no public record".
 
 ## Environment
 
@@ -108,17 +121,24 @@ Both scripts call `env_config.load_key(var, script_dir)`; `api/config.py` import
 
 | Variable | Used for |
 | --- | --- |
-| `REAPI_KEY` | `x-api-key` for `/v2/MLSSearch` and `/v2/MLSDetail` |
+| `REAPI_KEY` | `x-api-key` for `/v2/MLSSearch`, `/v2/MLSDetail` and the agent resolver's `/v3/MLSSearch` (one key, both versions) |
 | `REALESTATE_IMAGE_TOKEN` | Bearer token for the photo CDN (separate credential) |
 | `API_TEST_KEY` | `Authorization: Bearer` for the `api.freeaiapikey.com` gateway (works for `/v1/models`; rejected 401 by `api.openai.com`) |
 | `SNAPHOMZ_API_KEY_IMAGE` | Unused since the GPT-Image 2.5 rewrite; was `x-goog-api-key` for Gemini |
+| `MONID_API_KEY` | Bearer token for `api.monid.ai`, the billed agent/presence broker; needed for the agent profile only |
+| `MONID_BASE_URL` | Optional; defaults to `https://api.monid.ai` |
+| `AMS_PAID_LOG_DIR` | Optional; where each paid Monid call's request and output land, defaults to `data/paid-calls/` |
+| `AMS_AGENT_TIMEOUT` | Optional, default 180 — read into `config.MONID_TIMEOUT_S` and used as `monid.run`'s default `max_wait`, so it caps one scrape's poll deadline |
 
 ## Docs map
 
+- [Agent campaigns](docs/CAMPAIGN.md) — 14-day planning, FFmpeg previews, checkpoints, revisions and HTML export.
+
 - `README.md` — project overview, status table, quick start.
-- `PLATFORM.md` — how to run `api/` + `web/`, the HTTP routes, the video reel (formats, timing, system `ffmpeg`), and the `cutUrl` / `graphic` photo fields.
-- `docs/SPEC.md` — requirements, contracts, error handling, status matrix, open questions; FR-8 is the video reel, §7.4 the app's `photos[]` payload.
-- `docs/DECISIONS.md` — ADR-001 OpenAI→Gemini migration, ADR-002 legacy v2 MLS over raw HTTP, ADR-003 off-target guard.
+- `PLATFORM.md` — how to run `api/` + `web/`, the HTTP routes, the video reel (formats, timing, system `ffmpeg`), the `cutUrl` / `graphic` photo fields, and the agent profile flow.
+- `docs/SPEC.md` — requirements, contracts, error handling, status matrix, open questions; FR-8 is the video reel, FR-9 the agent profile, §7.4 the app's `photos[]` payload.
+- `docs/DECISIONS.md` — ADR-001 OpenAI→Gemini migration, ADR-002 legacy v2 MLS over raw HTTP, ADR-003 off-target guard, ADR-004 one `.env` lookup, ADR-005 the permanent v2/v3 split.
+- `docs/PLAN-agent-profile.md` — the design of the agent profile: the v3/v2 split with its evidence, the Monid transport and spend rules, the build order, and §15's deliberate exclusions. Partly superseded in the details it marks; check the code before relying on a specific call shape.
 - `claude/doc/image_download_101.md` — empirical CDN authentication guide; read before changing download logic.
 - `claude/context/mls_search.md`, `claude/context/mls_legacy.md` — vendor OpenAPI captures, both titled "(legacy)". No record explains the legacy choice (ADR-002).
 - `claude/context/google_gemini_image.md` — Gemini image docs for the ADR-001 implementation; no script calls it any more.
