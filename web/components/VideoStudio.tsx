@@ -342,7 +342,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
 
   if (photos.length < 2) {
     return (
-      <div className="panel p-8 text-center text-sm text-muted">
+      <div className="panel p-8 text-center text-body text-muted">
         A reel needs at least two photos. This listing has {photos.length}.
       </div>
     );
@@ -362,18 +362,18 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
     null;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-      <div className="space-y-4">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="min-w-0 space-y-4">
         <div className="panel p-4">
-          <div className="mb-1 text-[10px] tracking-widest text-muted uppercase">
+          <div className="mb-1 text-eyebrow tracking-widest text-muted uppercase">
             Photos in the reel
           </div>
-          <p className="mb-3 text-xs leading-snug text-muted">
+          <p className="mb-3 text-meta leading-snug text-muted">
             Snappy picked {selected.length} of {photos.length} photos. Click a photo to
             add or drop it; the badge is the order the cuts play in.
           </p>
 
-          <div className="grid grid-cols-4 gap-2 sm:grid-cols-5 md:grid-cols-6">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
             {photos.map((photo) => {
               const position = selected.indexOf(photo.id);
               const picked = position >= 0;
@@ -386,7 +386,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                     photo.graphic ? " · graphic" : ""
                   }`}
                   aria-pressed={picked}
-                  className={`relative aspect-[4/3] overflow-hidden rounded-lg border-2 transition-all ${
+                  className={`relative aspect-[4/3] overflow-hidden rounded-control border-2 transition-all ${
                     picked
                       ? "border-accent ring-2 ring-accent/30"
                       : full
@@ -398,15 +398,19 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                   <img
                     src={photo.cutUrl ?? photo.editedUrl ?? photo.url}
                     alt=""
+                    width={160}
+                    height={120}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover"
                   />
                   {photo.graphic && (
-                    <span className="absolute right-1 bottom-1 rounded bg-black/70 px-1 py-0.5 text-[9px] text-white">
+                    <span className="absolute right-1 bottom-1 rounded bg-black/70 px-1 py-0.5 text-eyebrow text-white">
                       graphic
                     </span>
                   )}
                   {picked && (
-                    <span className="absolute top-1 left-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-white">
+                    <span className="absolute top-1 left-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-eyebrow font-semibold text-white">
                       {position + 1}
                     </span>
                   )}
@@ -415,15 +419,15 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
             })}
           </div>
 
-          <div className="mt-4 mb-1.5 text-[10px] tracking-widest text-muted uppercase">
+          <div className="mt-4 mb-1.5 text-eyebrow tracking-widest text-muted uppercase">
             Music
           </div>
-          <div className="flex gap-1 rounded-lg border border-line bg-card2 p-1">
+          <div className="flex gap-1 rounded-control border border-line bg-card2 p-1">
             {MUSIC.map((item) => (
               <button
                 key={item.id}
                 onClick={() => setMusic(item.id)}
-                className={`flex-1 rounded-md px-2 py-1.5 text-xs transition-colors ${
+                className={`flex min-h-11 flex-1 items-center justify-center rounded-control px-2 py-1.5 text-meta transition-colors lg:min-h-0 ${
                   music === item.id
                     ? "bg-card text-foreground"
                     : "text-muted hover:text-foreground"
@@ -434,7 +438,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
             ))}
           </div>
 
-          <div className="mt-4 mb-1.5 text-[10px] tracking-widest text-muted uppercase">
+          <div className="mt-4 mb-1.5 text-eyebrow tracking-widest text-muted uppercase">
             Format
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -442,50 +446,50 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
               <button
                 key={item.id}
                 onClick={() => setFormat(item.id)}
-                className={`chip px-3 py-1 text-xs ${format === item.id ? "chip-active" : ""}`}
+                className={`chip px-3 py-1 text-meta ${format === item.id ? "chip-active" : ""}`}
               >
                 {item.label}
               </button>
             ))}
           </div>
           {postHint && (
-            <p className="mt-1.5 text-[10px] leading-snug text-muted">{postHint}</p>
+            <p className="mt-1.5 text-eyebrow leading-snug text-muted">{postHint}</p>
           )}
 
           <button
             onClick={run}
             disabled={selected.length < 2 || rendering}
-            className="btn mt-4 h-10 w-full bg-[#dcf763] text-sm font-semibold text-[#1d2600] enabled:hover:bg-[#e7ff8a]"
+            className="btn btn-primary mt-4 h-11 w-full text-body"
           >
             {rendering ? `Rendering… ${seconds}s` : "Make the video"}
           </button>
           {selected.length < 2 && (
-            <p className="mt-1.5 text-[10px] leading-snug text-muted">
+            <p className="mt-1.5 text-eyebrow leading-snug text-muted">
               Pick at least two photos.
             </p>
           )}
-          {error && <p className="mt-2 text-[11px] text-bad">{error}</p>}
+          {error && <p className="mt-2 text-eyebrow text-bad">{error}</p>}
         </div>
 
         {rendering && (
           <div className="panel p-4">
             <div className="mb-3 flex items-baseline justify-between gap-3">
-              <div className="text-[10px] tracking-widest text-muted uppercase">
+              <div className="text-eyebrow tracking-widest text-muted uppercase">
                 Rendering
               </div>
-              <span className="font-mono text-[11px] text-muted">
+              <span className="font-mono text-eyebrow text-muted">
                 {seconds}s · {Math.round(progress * 100)}%
               </span>
             </div>
 
-            <ol className="space-y-2">
+            <ol className="flex flex-wrap gap-x-3 gap-y-1.5 sm:block sm:space-y-2">
               {STEPS.map((label, index) => {
                 const done = index < activeStep;
                 const current = index === activeStep;
                 return (
                   <li key={label} className="flex items-center gap-2.5">
                     <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] ${
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-eyebrow ${
                         done
                           ? "border-accent/50 bg-accent/15 text-accentsoft"
                           : current
@@ -496,7 +500,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                       {done ? "✓" : index + 1}
                     </span>
                     <span
-                      className={`text-xs ${current ? "text-foreground" : "text-muted"}`}
+                      className={`text-meta ${current ? "text-foreground" : "text-muted"}`}
                     >
                       {label}
                     </span>
@@ -511,7 +515,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                 style={{ width: `${Math.max(3, Math.round(progress * 100))}%` }}
               />
             </div>
-            <p className="mt-2 text-[11px] leading-snug text-muted">
+            <p className="mt-2 text-eyebrow leading-snug text-muted">
               {stage ?? `Job ${jobStatus ?? "queued"}`} · renders take about 20–60 s. You
               can leave this tab; it reattaches if you reload.
             </p>
@@ -520,11 +524,11 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
 
         <div className="panel p-4">
           <div className="mb-3 flex items-baseline justify-between gap-3">
-            <div className="text-[10px] tracking-widest text-muted uppercase">
+            <div className="text-eyebrow tracking-widest text-muted uppercase">
               Script Snappy wrote
             </div>
             {reel && (
-              <span className="font-mono text-[11px] text-muted">
+              <span className="font-mono text-eyebrow text-muted">
                 {stamp(reel.seconds)} · {reel.scenes.length} scenes
               </span>
             )}
@@ -533,10 +537,10 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
           {reel ? (
             <>
               <div className="mb-3">
-                <div className="text-[10px] tracking-widest text-muted uppercase">
+                <div className="text-eyebrow tracking-widest text-muted uppercase">
                   Hook
                 </div>
-                <p className="mt-1 text-sm font-medium">{reel.hook}</p>
+                <p className="mt-1 text-body font-medium">{reel.hook}</p>
               </div>
 
               <ol className="space-y-1.5">
@@ -545,17 +549,17 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                   return (
                     <li
                       key={`${scene.photoId}-${index}`}
-                      className={`flex gap-3 rounded-lg border-l-2 px-2 py-1.5 transition-colors ${
+                      className={`flex gap-3 rounded-control border-l-2 px-2 py-1.5 transition-colors ${
                         current ? "border-accent bg-card2" : "border-transparent"
                       }`}
                     >
-                      <span className="w-8 shrink-0 font-mono text-[11px] leading-5 text-muted">
+                      <span className="w-8 shrink-0 font-mono text-eyebrow leading-5 text-muted">
                         {stamp(scene.at)}
                       </span>
                       <div className="min-w-0">
-                        <div className="text-sm leading-5 font-medium">{scene.line}</div>
+                        <div className="text-body leading-5 font-medium">{scene.line}</div>
                         {scene.sub && (
-                          <div className="text-[11px] leading-snug text-muted">
+                          <div className="text-eyebrow leading-snug text-muted">
                             {scene.sub}
                           </div>
                         )}
@@ -567,10 +571,10 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
 
               {reel.caption && (
                 <div className="mt-3 border-t border-line pt-3">
-                  <div className="mb-1 text-[10px] tracking-widest text-muted uppercase">
+                  <div className="mb-1 text-eyebrow tracking-widest text-muted uppercase">
                     Caption
                   </div>
-                  <p className="text-[11px] leading-snug text-muted">{reel.caption}</p>
+                  <p className="text-eyebrow leading-snug text-muted">{reel.caption}</p>
                 </div>
               )}
 
@@ -578,20 +582,20 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                 <a
                   href={reel.videoUrl}
                   download
-                  className="btn btn-ghost h-8 px-3 text-xs"
+                  className="btn btn-ghost h-11 lg:h-8 px-3 text-meta"
                 >
                   Download MP4 ↓
                 </a>
-                <button onClick={copyCaption} className="btn btn-ghost h-8 px-3 text-xs">
+                <button onClick={copyCaption} className="btn btn-ghost h-11 lg:h-8 px-3 text-meta">
                   {copied ? "Copied" : "Copy caption"}
                 </button>
-                <span className="font-mono text-[11px] text-muted">
+                <span className="font-mono text-eyebrow text-muted">
                   {reel.width}×{reel.height} · {reel.musicLabel}
                 </span>
               </div>
             </>
           ) : (
-            <p className="text-xs leading-snug text-muted">
+            <p className="text-meta leading-snug text-muted">
               Snappy writes the on-screen lines, the hook and the caption while it
               renders. The preview on the right is cut from your selection.
             </p>
@@ -599,8 +603,9 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
         </div>
       </div>
 
-      <div className="h-fit lg:sticky lg:top-6">
-        <div className="mx-auto w-full max-w-[300px] rounded-[28px] border border-line bg-black p-2">
+      {/* First on a phone: the thing being made belongs above the picks. */}
+      <div className="order-first h-fit lg:order-none xl:sticky xl:top-[calc(var(--header-h)+16px)]">
+        <div className="mx-auto w-full max-w-[min(300px,calc(70dvh*0.5625))] rounded-[28px] border border-line bg-black p-2">
           <div className={`relative overflow-hidden rounded-[22px] bg-card2 ${aspect}`}>
             {reel ? (
               <video
@@ -622,20 +627,20 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
                 {activeScene && (
                   <div className="absolute inset-x-0 bottom-0 p-3">
                     {activeScene.sub && (
-                      <span className="inline-block rounded-full bg-[#dcf763] px-2 py-0.5 text-[10px] font-semibold text-[#1d2600]">
+                      <span className="inline-block rounded-full bg-[#dcf763] px-2 py-0.5 text-eyebrow font-semibold text-[#1d2600]">
                         {activeScene.sub}
                       </span>
                     )}
                     <p className="mt-2 text-lg leading-tight font-semibold text-white">
                       {activeScene.line}
                     </p>
-                    <p className="mt-1 text-[10px] text-white/60">{musicLabel}</p>
+                    <p className="mt-1 text-eyebrow text-white/60">{musicLabel}</p>
                   </div>
                 )}
                 <button
                   onClick={() => setPlaying((value) => !value)}
                   aria-label={playing ? "Pause preview" : "Play preview"}
-                  className="absolute top-5 right-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/30 bg-black/40 text-[10px] text-white backdrop-blur"
+                  className="absolute top-5 right-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/30 bg-black/40 text-eyebrow text-white backdrop-blur"
                 >
                   {playing ? "❚❚" : "▶"}
                 </button>
@@ -654,7 +659,7 @@ export function VideoStudio({ listing }: { listing: ListingDetail }) {
             </div>
           </div>
         </div>
-        <p className="mt-2 text-center text-[11px] leading-snug text-muted">
+        <p className="mt-2 text-center text-eyebrow leading-snug text-muted">
           {reel
             ? `${reel.musicLabel} · cut by ${reel.model || "Snappy"}`
             : "Preview · captions are written when you render"}

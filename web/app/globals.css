@@ -1,6 +1,11 @@
 @import "tailwindcss";
 
+/*
+ * One design system. Token names are kept stable — every component imports
+ * them — and new tokens are additions, never renames. See docs/UI.md.
+ */
 :root {
+  /* Surfaces and text ------------------------------------------------------ */
   --background: #08080a;
   --foreground: #f2f2f5;
   --card: #101014;
@@ -13,7 +18,16 @@
   --good: #34d399;
   --warn: #fbbf24;
   --bad: #f87171;
+
+  /* Geometry and motion ---------------------------------------------------- */
   --header-h: 56px;
+  --gutter: 16px;
+  --focus-ring: #a99dff;
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+
+  /* Native controls (select, date, scrollbars) follow the dark theme. */
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -33,12 +47,28 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/*
+ * The type scale. Nothing below 11 px is rendered anywhere; body copy is 15,
+ * scripts are 17, section headings 20, page titles 28 (32 from lg). Eyebrows
+ * are the only 11 px role and are always uppercase labels, never body text.
+ */
 @theme {
   --text-eyebrow: 0.6875rem;
   --text-eyebrow--line-height: 1.45;
   --text-meta: 0.8125rem;
   --text-meta--line-height: 1.55;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.6;
+  --text-script: 1.0625rem;
+  --text-script--line-height: 1.75;
+  --text-heading: 1.25rem;
+  --text-heading--line-height: 1.3;
+  --text-title: 1.75rem;
+  --text-title--line-height: 1.15;
+  --text-hero: 2.75rem;
+  --text-hero--line-height: 1.05;
 
+  /* Radii: 10 controls, 14 panels, chips are fully round. */
   --radius-control: 0.625rem;
   --radius-panel: 0.875rem;
 }
@@ -50,9 +80,10 @@ body {
 }
 
 html {
-  /* Anchored sections scroll below the sticky profile header instead of under
-     it. Matches the header's height plus its gap. */
-  scroll-padding-top: 76px;
+  /* Anchored sections scroll below the sticky header instead of under it. */
+  scroll-padding-top: calc(var(--header-h) + 8px);
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -64,26 +95,41 @@ body {
   background: color-mix(in oklab, var(--accent) 45%, transparent);
 }
 
+/* Focus ------------------------------------------------------------------- */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+a:focus-visible,
+summary:focus-visible,
+.btn:focus-visible,
+.chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: inherit;
+}
+
 /* Panels ------------------------------------------------------------------ */
 .panel {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
 }
 
 .panel-2 {
   background: var(--card-2);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-control);
 }
 
 .field {
   background: #0d0d11;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   color: var(--foreground);
   outline: none;
-  transition: border-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color var(--dur-1) ease, box-shadow var(--dur-1) ease;
 }
 
 .field:focus {
@@ -91,14 +137,21 @@ body {
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 }
 
+.field:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Controls ---------------------------------------------------------------- */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   font-weight: 500;
-  transition: background 120ms ease, opacity 120ms ease, border-color 120ms ease;
+  transition: background var(--dur-1) ease, opacity var(--dur-1) ease,
+    border-color var(--dur-1) ease;
 }
 
 .btn-primary {
@@ -121,6 +174,28 @@ body {
   background: var(--card-2);
 }
 
+/* Quiet: text-only until hovered. */
+.btn-quiet {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  background: var(--card-2);
+  color: var(--foreground);
+}
+
+.btn-danger {
+  background: transparent;
+  border: 1px solid color-mix(in oklab, var(--bad) 45%, var(--border));
+  color: var(--bad);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--bad) 10%, transparent);
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -129,7 +204,7 @@ body {
 .chip {
   border: 1px solid var(--border);
   border-radius: 999px;
-  transition: all 120ms ease;
+  transition: all var(--dur-1) ease;
   color: var(--muted);
 }
 
@@ -142,6 +217,24 @@ body {
   border-color: color-mix(in oklab, var(--accent) 70%, var(--border));
   background: color-mix(in oklab, var(--accent) 16%, transparent);
   color: #d7d2ff;
+}
+
+/*
+ * Touch targets: every control below the desktop breakpoint is at least 44 px
+ * tall, so phones and tablets get the same reach. Desktop (lg and up) stays
+ * dense (32/36/40 px). Textareas are exempt — they grow with their content.
+ */
+@media (max-width: 1023px) {
+  .btn,
+  .chip {
+    min-height: 44px;
+  }
+  .field:not(textarea) {
+    min-height: 44px;
+  }
+  summary {
+    min-height: 44px;
+  }
 }
 
 /* Motion ------------------------------------------------------------------ */
@@ -166,14 +259,83 @@ body {
   animation: pulse-ring 1.8s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .shimmer {
+    animation: none;
+    background: #1d1d25;
+  }
+  .pulse {
+    animation: none;
+  }
+}
+
+/* Scrolling --------------------------------------------------------------- */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #2b2b33 transparent;
+}
+
 .scroll-thin::-webkit-scrollbar {
   height: 8px;
   width: 8px;
 }
+
 .scroll-thin::-webkit-scrollbar-thumb {
   background: #2b2b33;
   border-radius: 999px;
 }
+
 .scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/*
+ * A deliberate horizontal strip: snap points, no scroll chaining to the page,
+ * and a right-edge fade that says "there is more this way" without an arrow.
+ */
+.scroll-x {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: #2b2b33 transparent;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 12px,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 12px,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+}
+
+.scroll-x > * {
+  scroll-snap-align: start;
+}
+
+.scroll-x::-webkit-scrollbar {
+  height: 8px;
+}
+
+.scroll-x::-webkit-scrollbar-thumb {
+  background: #2b2b33;
+  border-radius: 999px;
+}
+
+.scroll-x::-webkit-scrollbar-track {
   background: transparent;
 }

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { StudioTabs } from "@/components/StudioTabs";
+import { StatusChip } from "@/components/ui";
 import type { ListingDetail } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -47,29 +48,32 @@ export default async function ListingPage({
   ];
 
   return (
-    <main className="flex-1">
+    <main className="flex min-h-dvh flex-1 flex-col">
       <header className="border-b border-line">
-        <div className="mx-auto flex w-full max-w-[1400px] items-center gap-4 px-6 py-4">
-          <Link href="/" className="text-sm text-muted transition-colors hover:text-foreground">
-            ← New search
-          </Link>
-          <span className="text-line">/</span>
-          <span className="truncate text-sm">{p.address.full || listing.listingId}</span>
-          <span className="ml-auto flex items-center gap-2">
-            {p.status && (
-              <span className="rounded-full border border-good/40 bg-good/10 px-2.5 py-0.5 text-[11px] text-good">
-                {p.status}
-              </span>
-            )}
-            <span className="font-mono text-[11px] text-muted">
+        <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-6 sm:py-4 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link
+              href="/"
+              className="inline-flex min-h-11 shrink-0 items-center text-meta text-muted transition-colors hover:text-foreground"
+            >
+              ← New search
+            </Link>
+            <span aria-hidden className="text-line">
+              /
+            </span>
+            <span className="truncate text-meta">{p.address.full || listing.listingId}</span>
+          </div>
+          <span className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {p.status && <StatusChip tone="good">{p.status}</StatusChip>}
+            <span className="font-mono text-meta text-muted">
               MLS {p.mlsNumber ?? p.listingId}
             </span>
           </span>
         </div>
       </header>
 
-      <div className="mx-auto grid w-full max-w-[1400px] grid-cols-1 gap-5 px-6 py-6 lg:grid-cols-[360px_minmax(0,1fr)]">
-        <aside className="space-y-4">
+      <div className="mx-auto grid w-full max-w-[1400px] grid-cols-1 gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[360px_minmax(0,1fr)] lg:gap-6 lg:px-8 lg:py-6">
+        <aside className="min-w-0 space-y-4 xl:sticky xl:top-[calc(var(--header-h)+16px)] xl:max-h-[calc(100dvh-var(--header-h)-32px)] xl:self-start xl:overflow-y-auto xl:pr-1 xl:scroll-thin">
           <div className="panel overflow-hidden">
             <div className="aspect-[4/3] bg-card2">
               {hero ? (
@@ -77,37 +81,37 @@ export default async function ListingPage({
                 <img
                   src={hero.editedUrl ?? hero.url}
                   alt={p.address.full}
+                  width={800}
+                  height={600}
                   className="h-full w-full object-cover"
                 />
               ) : null}
             </div>
-            <div className="space-y-4 p-4">
+            <div className="space-y-4 p-4 sm:p-5">
               <div>
-                <div className="text-2xl font-semibold tracking-tight">
+                <div className="text-title font-semibold tracking-tight tabular-nums">
                   {money(p.listPrice)}
                 </div>
-                <div className="mt-1 text-sm text-muted">
-                  {p.address.line}
-                </div>
-                <div className="text-sm text-muted">
+                <div className="mt-1 text-body text-muted">{p.address.line}</div>
+                <div className="text-body text-muted">
                   {[p.address.city, p.address.state, p.address.zip]
                     .filter(Boolean)
                     .join(" ")}
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 [&>div]:min-w-0">
+              <div className="grid grid-cols-2 gap-2 [&>div]:min-w-0 min-[360px]:grid-cols-3">
                 {facts.map(([label, value]) => (
                   <div key={label} className="panel-2 px-2 py-2">
-                    <div className="text-[10px] tracking-wide text-muted uppercase">
+                    <div className="text-eyebrow tracking-wide text-muted uppercase">
                       {label}
                     </div>
-                    <div className="mt-0.5 text-xs">{value}</div>
+                    <div className="mt-0.5 font-mono text-meta tabular-nums">{value}</div>
                   </div>
                 ))}
               </div>
 
-              <div className="space-y-1 text-xs text-muted">
+              <div className="space-y-1 text-meta text-muted">
                 {p.neighborhood && <div>Neighborhood: {p.neighborhood}</div>}
                 {p.agent.name && <div>Agent: {p.agent.name}</div>}
                 {p.photoCount ? <div>{p.photoCount} photos on the MLS</div> : null}
@@ -118,7 +122,7 @@ export default async function ListingPage({
                   href={p.mlsUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="block text-xs text-accent hover:underline"
+                  className="inline-flex min-h-11 items-center text-meta text-accent hover:underline lg:min-h-0"
                 >
                   Open the MLS listing ↗
                 </a>
@@ -127,15 +131,15 @@ export default async function ListingPage({
           </div>
 
           {p.features.length > 0 && (
-            <div className="panel p-4">
-              <div className="mb-3 text-[10px] tracking-widest text-muted uppercase">
+            <div className="panel p-4 sm:p-5">
+              <div className="mb-3 text-eyebrow tracking-[0.14em] text-muted uppercase">
                 MLS facts
               </div>
               <dl className="space-y-1.5">
                 {p.features.slice(0, 12).map((feature) => (
                   <div
                     key={feature.label}
-                    className="flex items-baseline gap-4 text-xs"
+                    className="flex items-baseline gap-4 text-meta"
                   >
                     <dt className="w-[88px] shrink-0 text-muted">{feature.label}</dt>
                     <dd className="min-w-0 flex-1 text-right break-words">

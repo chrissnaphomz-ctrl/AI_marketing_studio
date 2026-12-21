@@ -32,22 +32,22 @@ export function PresenceReview({
       <section aria-labelledby="presence-diagnosis" className="space-y-2">
         <h2
           id="presence-diagnosis"
-          className="text-[20px] leading-tight font-semibold tracking-tight sm:text-[23px]"
+          className="text-title leading-tight font-semibold tracking-tight"
         >
           {BOTTLENECK_LABELS[audit.bottleneck] ?? "What the evidence suggests"}
         </h2>
-        <p className="text-[13px] leading-relaxed">
+        <p className="text-meta leading-relaxed">
           {audit.summary || "There is not enough public evidence yet to name a constraint."}
         </p>
         {audit.action && (
-          <p className="rounded-lg border border-accentsoft/25 bg-accent/[0.07] px-3 py-2 text-[12.5px] leading-snug">
-            <span className="mr-1.5 text-[9.5px] tracking-[0.12em] text-accentsoft uppercase">
+          <p className="rounded-control border border-accentsoft/25 bg-accent/[0.07] px-3 py-2 text-meta leading-snug">
+            <span className="mr-1.5 text-eyebrow tracking-[0.12em] text-accentsoft uppercase">
               The one action
             </span>
             {audit.action}
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted">
+        <div className="flex flex-wrap items-center gap-2 text-eyebrow text-muted">
           <StatusChip
             tone={
               audit.confidence === "high" ? "good" : audit.confidence === "medium" ? "accent" : "warn"
@@ -63,7 +63,7 @@ export function PresenceReview({
             <button
               type="button"
               onClick={onOpenDay}
-              className="btn btn-ghost ml-auto h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost ml-auto h-11 lg:h-8 px-2.5 text-meta"
             >
               Open the first video day
             </button>
@@ -74,12 +74,12 @@ export function PresenceReview({
       <section aria-labelledby="presence-channels" className="space-y-2">
         <h3
           id="presence-channels"
-          className="text-[10px] tracking-[0.14em] text-muted uppercase"
+          className="text-eyebrow tracking-[0.14em] text-muted uppercase"
         >
           Channels checked
         </h3>
         {audit.channels.length === 0 ? (
-          <p className="rounded-lg border border-line/70 bg-card2/40 px-3 py-2 text-[12px] leading-snug text-muted">
+          <p className="rounded-control border border-line/70 bg-card2/40 px-3 py-2 text-meta leading-snug text-muted">
             No channel was reachable this session. The plan below is provisional, and the
             Presence tab will say so until a source answers.
           </p>
@@ -111,7 +111,7 @@ export function PresenceReview({
         )}
       </div>
 
-      <p className="border-t border-line/60 pt-2 text-[10.5px] leading-relaxed text-muted">
+      <p className="border-t border-line/60 pt-2 text-eyebrow leading-relaxed text-muted">
         Unchecked is not empty. A source that could not be read is recorded as “Couldn’t
         check”, and only a measured zero is printed as 0. Handles in{" "}
         {settings.handles && Object.keys(settings.handles).length > 0
@@ -132,35 +132,35 @@ function ChannelRow({ channel }: { channel: ChannelAudit }) {
   };
 
   return (
-    <li className="rounded-xl border border-line bg-card2/40">
+    <li className="rounded-panel border border-line bg-card2/40">
       <details className="group">
-        <summary className="flex cursor-pointer list-none flex-wrap items-start justify-between gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
+        <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-start justify-between gap-2 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
           <div className="flex min-w-0 items-start gap-2">
-            <span aria-hidden className="mt-0.5 text-[9px] text-muted transition-transform group-open:rotate-90">
+            <span aria-hidden className="mt-0.5 text-eyebrow text-muted transition-transform group-open:rotate-90">
               ▸
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[12.5px] font-medium">
+                <span className="text-body font-medium">
                   {channel.label || channelLabel(channel.channel)}
                 </span>
                 <StatusChip tone={status.tone}>{status.label}</StatusChip>
-                <span className="text-[9.5px] tracking-wide text-muted uppercase">
+                <span className="text-eyebrow tracking-wide text-muted uppercase">
                   {channel.confidence} confidence
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] text-muted">
+              <p className="mt-0.5 text-meta text-muted">
                 {channel.handle && <span className="tabular-nums">{channel.handle}</span>}
                 {channel.handle && channel.match && " · "}
                 {channel.match}
               </p>
               {channel.observed && (
-                <p className="mt-0.5 text-[11px] leading-snug text-muted/90">{channel.observed}</p>
+                <p className="mt-0.5 text-meta leading-snug text-muted/90">{channel.observed}</p>
               )}
             </div>
           </div>
           {channel.nextAction && (
-            <span className="shrink-0 text-right text-[10.5px] text-accentsoft/90">
+            <span className="shrink-0 text-right text-eyebrow text-accentsoft/90">
               {channel.nextAction}
             </span>
           )}
@@ -185,7 +185,7 @@ function ChannelRow({ channel }: { channel: ChannelAudit }) {
 
           {channel.missing.length > 0 && (
             <div>
-              <p className="text-[9.5px] tracking-[0.12em] text-muted uppercase">
+              <p className="text-eyebrow tracking-[0.12em] text-muted uppercase">
                 Unavailable
               </p>
               <ul className="mt-1 flex flex-wrap gap-1.5">
@@ -200,7 +200,7 @@ function ChannelRow({ channel }: { channel: ChannelAudit }) {
 
           {channel.sources.length > 0 && (
             <div>
-              <p className="text-[9.5px] tracking-[0.12em] text-muted uppercase">Sources</p>
+              <p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Sources</p>
               <ul className="mt-1 space-y-1">
                 {channel.sources.map((source) => (
                   <li key={source.url}>
@@ -208,7 +208,7 @@ function ChannelRow({ channel }: { channel: ChannelAudit }) {
                       href={source.url}
                       target="_blank"
                       rel="noreferrer noopener"
-                      className="break-all text-[11px] text-accentsoft underline decoration-accentsoft/30 underline-offset-2 hover:decoration-accentsoft"
+                      className="break-all text-meta text-accentsoft underline decoration-accentsoft/30 underline-offset-2 hover:decoration-accentsoft"
                     >
                       {source.title || source.url}
                     </a>
@@ -223,7 +223,7 @@ function ChannelRow({ channel }: { channel: ChannelAudit }) {
               href={channel.url}
               target="_blank"
               rel="noreferrer noopener"
-              className="inline-block break-all text-[11px] text-accentsoft underline decoration-accentsoft/30 underline-offset-2"
+              className="inline-block break-all text-meta text-accentsoft underline decoration-accentsoft/30 underline-offset-2"
             >
               Open the account
             </a>
@@ -237,8 +237,8 @@ function ChannelRow({ channel }: { channel: ChannelAudit }) {
 function Detail({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <dt className="text-[9.5px] tracking-[0.12em] text-muted uppercase">{label}</dt>
-      <dd className="mt-0.5 text-[11.5px] leading-snug">{value}</dd>
+      <dt className="text-eyebrow tracking-[0.12em] text-muted uppercase">{label}</dt>
+      <dd className="mt-0.5 text-meta leading-snug">{value}</dd>
     </div>
   );
 }
@@ -253,13 +253,13 @@ function ListBlock({
   tone?: "warn";
 }) {
   return (
-    <div className="min-w-0 rounded-lg border border-line/70 bg-card2/40 px-3 py-2">
-      <p className="text-[9.5px] tracking-[0.12em] text-muted uppercase">{title}</p>
+    <div className="min-w-0 rounded-control border border-line/70 bg-card2/40 px-3 py-2">
+      <p className="text-eyebrow tracking-[0.12em] text-muted uppercase">{title}</p>
       <ul className="mt-0.5 space-y-0.5">
         {items.map((item, index) => (
           <li
             key={index}
-            className={`flex gap-1.5 text-[11.5px] leading-snug ${tone === "warn" ? "text-warn/90" : "text-muted"}`}
+            className={`flex gap-1.5 text-meta leading-snug ${tone === "warn" ? "text-warn/90" : "text-muted"}`}
           >
             <span aria-hidden className="opacity-60">·</span>
             <span className="min-w-0">{item}</span>

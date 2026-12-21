@@ -40,6 +40,15 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
   const [brokerage, setBrokerage] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  // Focus on a pointer device only: a phone autofocus opens the keyboard and
+  // pushes the page around before the user has read anything.
+  useEffect(() => {
+    if (window.matchMedia("(min-width: 640px) and (pointer: fine)").matches) {
+      searchRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
 
   // A profile can be replaced in another tab (or while the API restarts with a
   // different data directory). Without this check, this mounted page keeps the
@@ -169,16 +178,16 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
   /* --------------------------------------------------------------- search -- */
   if (searching) {
     return (
-      <div className="mx-auto w-full max-w-[480px] py-6 sm:py-10">
+      <div className="mx-auto w-full max-w-[720px] py-6 sm:py-10">
         <div className="text-center">
-          <div className="mb-3 flex items-center justify-center gap-2 text-[10px] tracking-[0.16em] text-muted uppercase">
+          <div className="mb-3 flex items-center justify-center gap-2 text-eyebrow tracking-[0.16em] text-muted uppercase">
             <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-accent" />
             Your profile
           </div>
-          <h1 className="text-[26px] leading-tight font-semibold tracking-tight">
+          <h1 className="text-title leading-tight font-semibold tracking-tight">
             Find yourself on the MLS
           </h1>
-          <p className="mx-auto mt-2.5 max-w-sm text-[13px] leading-relaxed text-muted">
+          <p className="mx-auto mt-2.5 max-w-sm text-meta leading-relaxed text-muted">
             We look you up by name, then pull your closed sales and your online
             presence.
           </p>
@@ -187,23 +196,23 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
         <form onSubmit={search} className="panel mt-6 p-4 sm:p-5">
           <div className="space-y-3.5">
             <label className="block">
-              <span className="mb-1.5 block text-[11px] font-medium text-foreground/80">
+              <span className="mb-1.5 block text-meta font-medium text-foreground/80">
                 Full name
               </span>
               <input
+                ref={searchRef}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Kristie Bryant"
                 autoComplete="name"
-                className="field h-11 w-full px-3.5 text-sm"
+                className="field h-11 w-full px-3.5 text-body"
                 disabled={busy}
-                autoFocus
               />
             </label>
 
             <div className="grid gap-3.5 sm:grid-cols-2">
               <label className="block">
-                <span className="mb-1.5 block text-[11px] font-medium text-foreground/80">
+                <span className="mb-1.5 block text-meta font-medium text-foreground/80">
                   ZIP <span className="font-normal text-muted">optional</span>
                 </span>
                 <input
@@ -213,12 +222,12 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
                   inputMode="numeric"
                   autoComplete="postal-code"
                   maxLength={5}
-                  className="field h-11 w-full px-3.5 text-sm"
+                  className="field h-11 w-full px-3.5 text-body"
                   disabled={busy}
                 />
               </label>
               <label className="block">
-                <span className="mb-1.5 block text-[11px] font-medium text-foreground/80">
+                <span className="mb-1.5 block text-meta font-medium text-foreground/80">
                   Brokerage <span className="font-normal text-muted">optional</span>
                 </span>
                 <input
@@ -226,7 +235,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
                   onChange={(e) => setBrokerage(e.target.value)}
                   placeholder="Keller Williams"
                   autoComplete="organization"
-                  className="field h-11 w-full px-3.5 text-sm"
+                  className="field h-11 w-full px-3.5 text-body"
                   disabled={busy}
                 />
               </label>
@@ -236,13 +245,13 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
           <button
             type="submit"
             disabled={busy || name.trim().split(/\s+/).length < 2}
-            className="btn btn-primary mt-4 h-11 w-full px-5 text-sm"
+            className="btn btn-primary mt-4 h-11 w-full px-5 text-body"
           >
             {busy ? "Searching the MLS…" : "Find me"}
           </button>
 
           <p
-            className={`mt-2.5 min-h-[16px] text-center text-[11px] ${needsFullName ? "text-warn" : "text-muted"}`}
+            className={`mt-2.5 min-h-[16px] text-center text-meta ${needsFullName ? "text-warn" : "text-muted"}`}
             aria-live="polite"
           >
             {needsFullName
@@ -270,17 +279,17 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
     .join(" · ");
 
   return (
-    <div className="mx-auto w-full max-w-[620px]">
+    <div className="mx-auto w-full max-w-[720px]">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="mb-2 flex items-center gap-2 text-[10px] tracking-[0.16em] text-muted uppercase">
+          <div className="mb-2 flex items-center gap-2 text-eyebrow tracking-[0.16em] text-muted uppercase">
             <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-accent" />
             Your profile
           </div>
-          <h1 className="text-[24px] leading-tight font-semibold tracking-tight">
+          <h1 className="text-title leading-tight font-semibold tracking-tight">
             Which one is you?
           </h1>
-          <p className="mt-1.5 text-[13px] text-muted">
+          <p className="mt-1.5 text-meta text-muted">
             <span className="tabular-nums">{count}</span> agent
             {count === 1 ? "" : "s"} match{" "}
             <span className="text-foreground/80">{query}</span> — pick yourself,
@@ -290,7 +299,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
         <button
           onClick={backToSearch}
           disabled={busy}
-          className="btn btn-ghost h-9 shrink-0 px-3 text-xs"
+          className="btn btn-ghost h-11 lg:h-9 shrink-0 px-3 text-meta"
         >
           ← Edit search
         </button>
@@ -323,12 +332,12 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
               <Monogram name={c.name} size="sm" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
-                  <span className="truncate text-[13.5px] font-medium">{c.name}</span>
-                  <span className="shrink-0 font-mono text-[10px] text-muted">
+                  <span className="truncate text-body font-medium">{c.name}</span>
+                  <span className="shrink-0 font-mono text-eyebrow text-muted">
                     {c.mlsCode}
                   </span>
                 </div>
-                <div className="mt-0.5 truncate text-[12px] text-muted">
+                <div className="mt-0.5 truncate text-meta text-muted">
                   {[
                     c.brokerage,
                     [c.city, c.state].filter(Boolean).join(", "),
@@ -355,7 +364,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
               </div>
               <span
                 aria-hidden
-                className="shrink-0 text-sm text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                className="shrink-0 text-body text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
               >
                 →
               </span>
@@ -364,7 +373,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
         ))}
       </ul>
 
-      <p className="mt-4 text-center text-[11px] text-muted">
+      <p className="mt-4 text-center text-meta text-muted">
         A row is not a person until you pick it — nothing is saved yet.
       </p>
     </div>
@@ -544,17 +553,16 @@ function ProfileView({
           aria-hidden
           className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-[radial-gradient(120%_100%_at_0%_0%,rgba(109,92,255,0.16),transparent_68%)]"
         />
-        <div className="relative px-5 pt-5 pb-4 sm:px-6 sm:pt-6">
-          <div className="relative flex items-start gap-4">
-            <Monogram name={agent.name} size="lg" />
+        <div className="relative px-4 pt-5 pb-4 sm:px-6 sm:pt-6">
+          <div className="relative flex flex-col gap-4 sm:flex-row sm:items-start">
+            <div className="flex min-w-0 items-start gap-4">
+              <Monogram name={agent.name} size="lg" />
 
-            {/* sm:pr-36 reserves the gutter the button occupies once it is
-                absolute, so the name never runs underneath it. */}
-            <div className="min-w-0 flex-1 sm:pr-36">
-              <h1 className="text-[22px] leading-tight font-semibold tracking-tight sm:text-[26px]">
-                {agent.name}
-              </h1>
-              <p className="mt-1 text-[13px] text-muted">
+              <div className="min-w-0 flex-1">
+                <h1 className="text-title leading-tight font-semibold tracking-tight sm:text-[2rem]">
+                  {agent.name}
+                </h1>
+                <p className="mt-1 text-meta text-muted">
                 {agent.brokerage || "Brokerage not on file"}
                 {location && (
                   <span className="text-muted/70"> · {location}</span>
@@ -565,22 +573,22 @@ function ProfileView({
               </p>
 
               {(agent.phone || agent.email) && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-meta">
                   {agent.phone && (
                     <a
                       href={`tel:${agent.phone.replace(/[^\d+]/g, "")}`}
-                      className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-foreground"
+                      className="inline-flex min-h-11 items-center gap-1.5 text-muted transition-colors hover:text-foreground lg:min-h-0"
                     >
-                      <span aria-hidden className="text-[10px]">☏</span>
+                      <span aria-hidden className="text-eyebrow">☏</span>
                       <span className="tabular-nums">{prettyPhone(agent.phone)}</span>
                     </a>
                   )}
                   {agent.email && (
                     <a
                       href={`mailto:${agent.email}`}
-                      className="inline-flex min-w-0 items-center gap-1.5 text-muted transition-colors hover:text-foreground"
+                      className="inline-flex min-h-11 min-w-0 items-center gap-1.5 text-muted transition-colors hover:text-foreground lg:min-h-0"
                     >
-                      <span aria-hidden className="text-[10px]">✉</span>
+                      <span aria-hidden className="text-eyebrow">✉</span>
                       <span className="truncate">{agent.email}</span>
                     </a>
                   )}
@@ -601,23 +609,23 @@ function ProfileView({
                   ))}
                 </div>
               )}
-
-              {/* Last in the column on mobile so the facts read top-down before
-                  any action; pinned to the row's top-right from sm up, where
-                  sm:pr-36 above keeps the name clear of it. */}
-              <button
-                onClick={onStartOver}
-                disabled={running || dossierRunning}
-                className="btn btn-ghost mt-3 h-8 shrink-0 px-3 text-[11px] sm:absolute sm:top-0 sm:right-0 sm:mt-0"
-                title="Clear this profile and search the MLS again"
-              >
-                Change profile
-              </button>
             </div>
+            </div>
+
+            {/* A normal secondary action in the header row: top-right from sm,
+                full-width under the facts on a phone. No absolute positioning. */}
+            <button
+              onClick={onStartOver}
+              disabled={running || dossierRunning}
+              className="btn btn-ghost h-11 w-full shrink-0 px-3 text-meta sm:ml-auto sm:w-auto lg:h-10"
+              title="Clear this profile and search the MLS again"
+            >
+              Change profile
+            </button>
           </div>
 
           {tiles.length > 0 && (
-            <div className="mt-4 grid max-w-sm grid-cols-2 gap-2">
+            <div className="mt-4 grid w-full max-w-sm grid-cols-2 gap-2 min-[360px]:grid-cols-3">
               {tiles.map((t) => (
                 <StatTile key={t.label} label={t.label} value={t.value} title={t.title} />
               ))}
@@ -654,7 +662,7 @@ function ProfileView({
           />
           {running ? (
             <div className="px-5 pb-5" aria-live="polite">
-              <p className="text-[13px] font-medium">{stage ?? "Working…"}</p>
+              <p className="text-meta font-medium">{stage ?? "Working…"}</p>
               <div className="mt-3 space-y-2" aria-hidden>
                 <div className="shimmer h-3 w-full rounded" />
                 <div className="shimmer h-3 w-2/3 rounded" />
@@ -674,8 +682,8 @@ function ProfileView({
                   },
                 ].map((item) => (
                   <li key={item.title} className="panel-2 p-3.5">
-                    <div className="text-[12.5px] font-medium">{item.title}</div>
-                    <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+                    <div className="text-meta font-medium">{item.title}</div>
+                    <p className="mt-1 text-meta leading-relaxed text-muted">
                       {item.body}
                     </p>
                   </li>
@@ -685,11 +693,11 @@ function ProfileView({
                 <button
                   onClick={enrich}
                   disabled={running}
-                  className="btn btn-primary h-10 px-5 text-sm"
+                  className="btn btn-primary h-11 lg:h-10 px-5 text-body"
                 >
                   Pull my profile
                 </button>
-                <span className="text-[11px] text-muted">
+                <span className="text-meta text-muted">
                   Nothing is published; this only fills the page.
                 </span>
               </div>
@@ -702,7 +710,7 @@ function ProfileView({
       {(p || s) && (
         <div
           className={`grid items-start gap-4 ${
-            s ? "lg:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+            s ? "xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
           }`}
         >
           <div className="min-w-0 space-y-4">
@@ -717,7 +725,7 @@ function ProfileView({
           </div>
 
           {s && (
-            <div className="min-w-0 space-y-4 lg:sticky lg:top-[68px]">
+            <div className="min-w-0 space-y-4 xl:sticky xl:top-[calc(var(--header-h)+16px)]">
               <Presence s={s} />
             </div>
           )}
@@ -732,12 +740,12 @@ function ProfileView({
           <button
             onClick={enrich}
             disabled={running}
-            className="btn btn-ghost h-8 px-3 text-[11px]"
+            className="btn btn-ghost h-11 lg:h-8 px-3 text-meta"
             aria-live="polite"
           >
             {running ? (stage ?? "Refreshing…") : "Refresh data"}
           </button>
-          <p className="text-[10.5px] text-muted">
+          <p className="text-eyebrow text-muted">
             {[
               p?.callsMade ? `${p.callsMade} MLS calls` : null,
               when(agent.mlsFetchedAt) && `sales ${when(agent.mlsFetchedAt)}`,
@@ -854,14 +862,14 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
           title="Closed sales"
           meta={<StatusChip tone="warn">Unmatched</StatusChip>}
         />
-        <div className="border-t border-line/70 px-5 py-4">
-          <p className="text-[13.5px] font-medium">{headline}</p>
-          <p className="mt-1 text-[12px] leading-relaxed text-muted">
+        <div className="border-t border-line/70 px-4 py-4 sm:px-6">
+          <p className="max-w-[72ch] text-body font-medium">{headline}</p>
+          <p className="mt-1 max-w-[72ch] text-meta leading-relaxed text-muted">
             This is a limit of the lookup, not a verdict about you. Rebuilding the
             profile re-runs the match.
           </p>
           {reasons.length > 0 && (
-            <ul className="mt-2.5 space-y-1 border-t border-line/60 pt-2.5 text-[11px] leading-snug text-muted">
+            <ul className="mt-2.5 space-y-1 border-t border-line/60 pt-2.5 text-meta leading-snug text-muted">
               {reasons.map((w, i) => (
                 <li key={i} className="flex gap-2">
                   <span aria-hidden className="text-muted/60">·</span>
@@ -925,11 +933,11 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
         </div>
 
         {p.stats.priceRange && (
-          <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-xl border border-line bg-card2/60 px-3 py-2.5">
-            <span className="text-[9.5px] tracking-[0.12em] text-muted uppercase">
+          <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-panel border border-line bg-card2/60 px-3 py-2.5">
+            <span className="text-eyebrow tracking-[0.12em] text-muted uppercase">
               Price range
             </span>
-            <span className="text-[13px] tabular-nums">
+            <span className="text-meta tabular-nums">
               {money(p.stats.priceRange[0])}
               <span className="px-1 text-muted">–</span>
               {money(p.stats.priceRange[1])}
@@ -941,10 +949,10 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
       {recent.length > 0 && (
         <div className="px-5 pt-5 pb-2">
           <div className="flex items-baseline justify-between gap-3">
-            <h3 className="text-[9.5px] tracking-[0.13em] text-muted uppercase">
+            <h3 className="text-eyebrow tracking-[0.13em] text-muted uppercase">
               Recent closings
             </h3>
-            <span className="text-[10px] text-muted">newest first</span>
+            <span className="text-eyebrow text-muted">newest first</span>
           </div>
 
           <ul className="mt-1.5 divide-y divide-line/60">
@@ -963,16 +971,16 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="truncate text-[12.5px] font-medium">
+                      <span className="truncate text-meta font-medium">
                         {r.address}
                       </span>
-                      <span className="shrink-0 text-[11px] text-muted">
+                      <span className="shrink-0 text-meta text-muted">
                         {[r.city, r.state].filter(Boolean).join(", ")}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-muted">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-eyebrow text-muted">
                       <span
-                        className={`rounded px-1 py-px text-[9.5px] tracking-wide uppercase ${
+                        className={`rounded px-1 py-px text-eyebrow tracking-wide uppercase ${
                           r.side === "seller"
                             ? "bg-accent/15 text-accentsoft"
                             : "bg-good/10 text-good"
@@ -984,11 +992,11 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
                     </div>
                   </div>
                   <div className="shrink-0 text-right">
-                    <div className="text-[12.5px] tabular-nums">
+                    <div className="text-meta tabular-nums">
                       {money(r.soldPrice)}
                     </div>
                     {r.soldDate && (
-                      <div className="mt-0.5 text-[10.5px] text-muted">
+                      <div className="mt-0.5 text-eyebrow text-muted">
                         {r.soldDate.slice(0, 7)}
                       </div>
                     )}
@@ -1001,7 +1009,7 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
           {hidden > 0 && (
             <button
               onClick={() => setAllOpen(true)}
-              className="mt-1 w-full rounded-lg border border-line/70 py-2 text-[11px] text-muted transition-colors hover:border-[#3a3a45] hover:text-foreground"
+              className="mt-1 min-h-11 w-full rounded-control border border-line/70 py-2 text-meta text-muted transition-colors hover:border-[#3a3a45] hover:text-foreground lg:min-h-9"
             >
               Show {hidden} more closing{hidden === 1 ? "" : "s"}
             </button>
@@ -1009,7 +1017,7 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
           {allOpen && recent.length > 5 && (
             <button
               onClick={() => setAllOpen(false)}
-              className="mt-1 w-full rounded-lg border border-line/70 py-2 text-[11px] text-muted transition-colors hover:border-[#3a3a45] hover:text-foreground"
+              className="mt-1 min-h-11 w-full rounded-control border border-line/70 py-2 text-meta text-muted transition-colors hover:border-[#3a3a45] hover:text-foreground lg:min-h-9"
             >
               Show fewer
             </button>
@@ -1019,27 +1027,27 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
 
       <div className="px-5 pt-2 pb-4">
         {primaryWarning && (
-          <p className="border-t border-line/60 pt-2.5 text-[10.5px] leading-relaxed text-muted">
+          <p className="border-t border-line/60 pt-2.5 text-eyebrow leading-relaxed text-muted">
             {primaryWarning}
           </p>
         )}
         <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
           {p.stats.sampleSize > 0 && (
-            <span className="text-[10.5px] text-muted">
+            <span className="text-eyebrow text-muted">
               Medians across {p.stats.sampleSize} sampled closings
             </span>
           )}
           {/* The "+" is only visible as a glyph on the tile, so say what it
               means in words too — otherwise a floor reads as a precise total. */}
           {floored && (
-            <span className="text-[10.5px] text-muted">
+            <span className="text-eyebrow text-muted">
               Closed is at least that figure: one side was counted from a sample,
               not a headline total.
             </span>
           )}
           {restWarnings.length > 0 && (
             <Disclosure summary="Notes" meta={`${restWarnings.length}`}>
-              <ul className="space-y-1 text-[10.5px] leading-relaxed text-muted">
+              <ul className="space-y-1 text-eyebrow leading-relaxed text-muted">
                 {restWarnings.map((w, i) => (
                   <li key={i}>{w}</li>
                 ))}
@@ -1186,23 +1194,18 @@ function Presence({ s }: { s: NonNullable<AgentPayload["social"]> }) {
             !r.value?.includes(caveat) &&
             /couldn't check|not confirmed|no count/i.test(caveat);
 
-          return (
-            <li key={r.label} className="px-4 py-2.5">
+          const row = (
+            <>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="shrink-0 text-[11.5px] text-muted">
+                <span className="shrink-0 text-meta text-muted">
                   {r.label}
                 </span>
                 {r.value ? (
-                  <span className="min-w-0 text-right text-[12px]">
+                  <span className="min-w-0 text-right text-meta">
                     {r.href ? (
-                      <a
-                        href={r.href}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="break-all text-accentsoft underline decoration-accentsoft/30 underline-offset-2 transition-colors hover:decoration-accentsoft"
-                      >
+                      <span className="break-all text-accentsoft underline decoration-accentsoft/30 underline-offset-2">
                         {r.value}
-                      </a>
+                      </span>
                     ) : (
                       r.value
                     )}
@@ -1222,14 +1225,35 @@ function Presence({ s }: { s: NonNullable<AgentPayload["social"]> }) {
                 )}
               </div>
               {showsCaveat && (
-                <p className="mt-1 text-right text-[10px] leading-snug text-warn/80">
+                <p className="mt-1 text-right text-eyebrow leading-snug text-warn/80">
                   {caveat}
                 </p>
               )}
               {!r.value && r.why && tone !== "absent" && (
-                <p className="mt-1 text-right text-[10px] leading-snug text-muted/80">
+                <p className="mt-1 text-right text-eyebrow leading-snug text-muted/80">
                   {r.why}
                 </p>
+              )}
+            </>
+          );
+
+          // A linked channel is one target for the whole row: a right-aligned
+          // URL on its own is a 17 px-tall tap on a phone.
+          return (
+            <li key={r.label}>
+              {r.href ? (
+                <a
+                  href={r.href}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="flex min-h-11 flex-col justify-center px-4 py-2.5 transition-colors hover:bg-card2/40"
+                >
+                  {row}
+                </a>
+              ) : (
+                <div className="flex min-h-11 flex-col justify-center px-4 py-2.5">
+                  {row}
+                </div>
               )}
             </li>
           );
@@ -1238,7 +1262,7 @@ function Presence({ s }: { s: NonNullable<AgentPayload["social"]> }) {
 
       <div className="border-t border-line/60 bg-card2/30 px-4 py-3">
         {s.instagramHandle && s.instagramPosts30d != null && (
-          <p className="text-[10.5px] leading-snug text-muted">
+          <p className="text-eyebrow leading-snug text-muted">
             <span className="text-foreground/80">
               {s.instagramPosts30d}
               {s.instagramPosts30dIsFloor ? "+" : ""}
@@ -1250,17 +1274,17 @@ function Presence({ s }: { s: NonNullable<AgentPayload["social"]> }) {
         )}
 
         {s.failures.length > 0 ? (
-          <p className="mt-1.5 text-[10px] leading-snug text-warn/90">
+          <p className="mt-1.5 text-eyebrow leading-snug text-warn/90">
             {s.failures.length} source{s.failures.length === 1 ? "" : "s"} could not
             be checked — shown as “Not checked”, never as “none”.
           </p>
         ) : (
-          <p className="text-[10px] leading-snug text-muted">
+          <p className="text-eyebrow leading-snug text-muted">
             Every source answered.
           </p>
         )}
         {rows.some((r) => !r.value && state(r.value, r.key, r.why) === "ambiguous") && (
-          <p className="mt-1.5 text-[10px] leading-snug text-muted/80">
+          <p className="mt-1.5 text-eyebrow leading-snug text-muted/80">
             “Not confirmed” means the source answered but only found accounts it
             could not prove are yours — also not the same as having none.
           </p>

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { CampaignScene, ReelCreative } from "@/lib/types";
 import { CopyButton, LineField, TextField } from "./fields";
 import { minutesText } from "./logic";
+import { Sheet } from "../ui";
 
 /**
  * The reel editor. Three things are edited in three places on purpose:
@@ -122,13 +123,13 @@ export function ScriptEditor({
         />
       </div>
 
-      <div className="rounded-xl border border-line bg-card2/40">
+      <div className="rounded-panel border border-line bg-card2/40">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 px-3 py-2">
           <div className="flex items-center gap-2">
-            <h4 className="text-[11px] font-semibold tracking-[0.1em] text-foreground/80 uppercase">
+            <h4 className="text-meta font-semibold tracking-[0.1em] text-foreground/80 uppercase">
               Scenes
             </h4>
-            <span className="text-[10.5px] text-muted tabular-nums">
+            <span className="text-eyebrow text-muted tabular-nums">
               {creative.scenes.length} · about {minutesText(Math.max(1, Math.round(seconds / 60)))} spoken
             </span>
           </div>
@@ -136,7 +137,7 @@ export function ScriptEditor({
             <button
               type="button"
               onClick={() => setReadThrough(true)}
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               Read-through
             </button>
@@ -144,7 +145,7 @@ export function ScriptEditor({
               type="button"
               onClick={addScene}
               disabled={lockedCreative || creative.scenes.length >= 12}
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               + Scene
             </button>
@@ -152,27 +153,27 @@ export function ScriptEditor({
         </div>
 
         {lockedCreative && (
-          <p className="border-b border-line/70 bg-warn/[0.06] px-3 py-1.5 text-[10.5px] text-warn">
+          <p className="border-b border-line/70 bg-warn/[0.06] px-3 py-1.5 text-eyebrow text-warn">
             This script is locked, so revisions will leave it alone. Unlock it in the
             day’s lock control to edit.
           </p>
         )}
 
-        <div className="flex gap-1 overflow-x-auto px-2 py-2 scroll-thin">
+        <div className="scroll-x flex gap-1.5 px-2 py-2">
           {creative.scenes.map((scene, index) => (
             <button
               key={scene.id}
               type="button"
               onClick={() => setSceneIndex(index)}
               aria-current={index === activeIndex ? "true" : undefined}
-              className={`flex min-w-[44px] shrink-0 flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
+              className={`flex min-h-11 min-w-[44px] shrink-0 flex-col items-center justify-center rounded-control border px-2 py-1.5 text-meta transition-colors ${
                 index === activeIndex
                   ? "border-accentsoft/60 bg-accent/15 text-foreground"
                   : "border-line bg-card text-muted hover:text-foreground"
               }`}
             >
               <span className="font-medium tabular-nums">{index + 1}</span>
-              <span className="mt-0.5 max-w-[72px] truncate text-[9px] tracking-wide opacity-70">
+              <span className="mt-0.5 max-w-[72px] truncate text-eyebrow tracking-wide opacity-70">
                 {scene.at || "—"}
               </span>
             </button>
@@ -198,7 +199,7 @@ export function ScriptEditor({
               />
             </div>
 
-            <div className="mt-2 grid gap-2 lg:grid-cols-2">
+            <div className="mt-2 grid gap-2 md:grid-cols-2">
               <TextField
                 label={`Spoken — scene ${activeIndex + 1}`}
                 value={active.spoken}
@@ -224,7 +225,7 @@ export function ScriptEditor({
                 type="button"
                 onClick={() => moveScene(activeIndex, -1)}
                 disabled={activeIndex === 0 || lockedCreative}
-                className="btn btn-ghost h-8 px-2.5 text-[11px]"
+                className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
                 aria-label={`Move scene ${activeIndex + 1} earlier`}
               >
                 ← Move earlier
@@ -233,7 +234,7 @@ export function ScriptEditor({
                 type="button"
                 onClick={() => moveScene(activeIndex, 1)}
                 disabled={activeIndex >= creative.scenes.length - 1 || lockedCreative}
-                className="btn btn-ghost h-8 px-2.5 text-[11px]"
+                className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
                 aria-label={`Move scene ${activeIndex + 1} later`}
               >
                 Move later →
@@ -242,7 +243,7 @@ export function ScriptEditor({
                 type="button"
                 onClick={() => removeScene(activeIndex)}
                 disabled={creative.scenes.length <= 1 || lockedCreative}
-                className="btn btn-ghost ml-auto h-8 px-2.5 text-[11px] text-muted hover:text-bad"
+                className="btn btn-ghost ml-auto h-11 lg:h-8 px-2.5 text-meta text-muted hover:text-bad"
               >
                 Remove scene
               </button>
@@ -275,18 +276,19 @@ export function ScriptEditor({
       <div className="flex flex-wrap items-center gap-2 border-t border-line/70 pt-3">
         <CopyButton text={creative.scenes.map((scene) => scene.spoken).join("\n\n")} label="Copy spoken words" />
         <CopyButton text={production} label="Copy production script" />
-        <p className="text-[10.5px] leading-snug text-muted">
+        <p className="text-eyebrow leading-snug text-muted">
           Spoken words only, or the full script with timings and shot notes.
         </p>
       </div>
       {spokenWords.length === 0 && (
-        <p className="text-[10.5px] text-muted">No spoken words yet — every scene needs them.</p>
+        <p className="text-eyebrow text-muted">No spoken words yet — every scene needs them.</p>
       )}
     </div>
   );
 }
 
-/** One scene at a time, large type, phone first. */
+/** One scene at a time, large type, phone first. The sheet owns Escape, the
+ *  focus trap, the scroll lock and the safe area; this only adds the arrows. */
 function ReadThrough({
   creative,
   onExit,
@@ -295,102 +297,77 @@ function ReadThrough({
   onExit: () => void;
 }) {
   const [index, setIndex] = useState(0);
-  const exitRef = useRef<HTMLButtonElement | null>(null);
   const scenes = creative.scenes;
   const active = scenes[index];
 
   useEffect(() => {
-    exitRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onExit();
-      }
       if (event.key === "ArrowRight") setIndex((i) => Math.min(scenes.length - 1, i + 1));
       if (event.key === "ArrowLeft") setIndex((i) => Math.max(0, i - 1));
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [scenes.length, onExit]);
+  }, [scenes.length]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="read-through-title"
-      className="fixed inset-0 z-50 flex flex-col bg-background/97 backdrop-blur-sm"
-    >
-      <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-        <div className="min-w-0">
-          <h3 id="read-through-title" className="text-[13px] font-semibold">
-            Read-through
-          </h3>
-          <p className="text-[10.5px] text-muted tabular-nums">
-            Scene {index + 1} of {scenes.length}
+    <Sheet
+      open
+      onClose={onExit}
+      title="Read-through"
+      subtitle={
+        <span className="tabular-nums">
+          Scene {index + 1} of {scenes.length}
+        </span>
+      }
+      footer={
+        <div>
+          <div className="mx-auto flex max-w-xl items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIndex((i) => Math.max(0, i - 1))}
+              disabled={index === 0}
+              className="btn btn-ghost h-11 flex-1 px-3 text-body"
+            >
+              ← Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => setIndex((i) => Math.min(scenes.length - 1, i + 1))}
+              disabled={index >= scenes.length - 1}
+              className="btn btn-primary h-11 flex-1 px-3 text-body"
+            >
+              Next →
+            </button>
+          </div>
+          <p className="mt-2 text-center text-meta text-muted">
+            Arrow keys move between scenes; Escape exits. Recording stays in your camera app —
+            this release does not record.
           </p>
         </div>
-        <button
-          ref={exitRef}
-          type="button"
-          onClick={onExit}
-          className="btn btn-ghost h-10 px-3 text-[12px]"
-        >
-          Exit read-through
-        </button>
-      </div>
-
-      <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 py-6">
-        {active && (
-          <div className="w-full max-w-xl">
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-              <span className="rounded-full border border-line px-2 py-0.5 tabular-nums">
-                {active.at || "untimed"}
-              </span>
-              {active.shot && <span className="truncate">{active.shot}</span>}
-            </div>
-            <p className="mt-4 text-[22px] leading-relaxed font-medium sm:text-[26px]">
-              {active.spoken || "No spoken words on this scene yet."}
-            </p>
-            {active.overlay && (
-              <p className="mt-4 rounded-lg border border-line bg-card2/60 px-3 py-2 text-[12.5px] text-muted">
-                <span className="mr-1.5 text-[9.5px] tracking-[0.12em] uppercase opacity-70">
-                  On screen
-                </span>
-                {active.overlay}
-              </p>
-            )}
+      }
+    >
+      {active && (
+        <div className="mx-auto w-full max-w-xl py-4">
+          <div className="flex flex-wrap items-center gap-2 text-meta text-muted">
+            <span className="rounded-full border border-line px-2 py-0.5 tabular-nums">
+              {active.at || "untimed"}
+            </span>
+            {active.shot && <span className="min-w-0 break-words">{active.shot}</span>}
           </div>
-        )}
-      </div>
-
-      <div className="border-t border-line px-4 py-3">
-        <div className="mx-auto flex max-w-xl items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIndex((i) => Math.max(0, i - 1))}
-            disabled={index === 0}
-            className="btn btn-ghost h-11 flex-1 px-3 text-[13px]"
-          >
-            ← Previous
-          </button>
-          <button
-            type="button"
-            onClick={() => setIndex((i) => Math.min(scenes.length - 1, i + 1))}
-            disabled={index >= scenes.length - 1}
-            className="btn btn-primary h-11 flex-1 px-3 text-[13px]"
-          >
-            Next →
-          </button>
+          <p className="mt-4 text-title leading-relaxed font-medium">
+            {active.spoken || "No spoken words on this scene yet."}
+          </p>
+          {active.overlay && (
+            <p className="mt-4 rounded-control border border-line bg-card2/60 px-3 py-2 text-body text-muted">
+              <span className="mr-1.5 text-eyebrow tracking-[0.12em] uppercase opacity-70">
+                On screen
+              </span>
+              {active.overlay}
+            </p>
+          )}
         </div>
-        <p className="mt-2 text-center text-[10px] text-muted">
-          Arrow keys move between scenes; Escape exits. Recording stays in your camera app —
-          this release does not record.
-        </p>
-      </div>
-    </div>
+      )}
+    </Sheet>
   );
 }
 

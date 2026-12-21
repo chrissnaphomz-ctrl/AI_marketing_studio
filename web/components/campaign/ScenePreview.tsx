@@ -156,17 +156,17 @@ export function ScenePreview({
 
   return (
     <div className="space-y-3">
-      <div className="rounded-xl border border-line bg-card2/40 p-3">
+      <div className="rounded-panel border border-line bg-card2/40 p-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <h4 className="text-[11px] font-semibold tracking-[0.1em] text-foreground/80 uppercase">
+            <h4 className="text-meta font-semibold tracking-[0.1em] text-foreground/80 uppercase">
               Preview
             </h4>
-            <p className="mt-1 text-[11px] leading-snug text-muted">
+            <p className="mt-1 text-meta leading-snug text-muted">
               <span className="text-foreground/85">5-second teaser</span> · Vertical 9:16 ·
               720 × 1280
             </p>
-            <p className="mt-1 text-[10.5px] leading-relaxed text-muted">
+            <p className="mt-1 text-meta leading-relaxed text-muted">
               Uses selected media and short text overlays. Your full spoken script stays in
               the recording guide. Voice narration is not generated.
             </p>
@@ -178,12 +178,12 @@ export function ScenePreview({
       {/* Storyboard -------------------------------------------------------- */}
       <div>
         <div className="mb-1.5 flex items-baseline justify-between gap-2">
-          <span className="text-[9.5px] tracking-[0.14em] text-muted uppercase">
+          <span className="text-eyebrow tracking-[0.14em] text-muted uppercase">
             Storyboard
           </span>
           {!usingServerCards && (
             <span
-              className="text-[9.5px] text-muted/80"
+              className="text-eyebrow text-muted/80"
               title="A display approximation built from this day's own script, not the rendered file."
             >
               Storyboard estimate
@@ -194,30 +194,30 @@ export function ScenePreview({
           {cards.map((card, index) => (
             <li
               key={`${card.label}-${index}`}
-              className="flex items-start gap-2.5 rounded-lg border border-line bg-card px-2.5 py-2"
+              className="flex items-start gap-2.5 rounded-control border border-line bg-card px-2.5 py-2"
             >
               <span
                 aria-hidden
-                className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-accentsoft/30 bg-accent/15 text-[9px] tabular-nums text-accentsoft"
+                className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-accentsoft/30 bg-accent/15 text-eyebrow tabular-nums text-accentsoft"
               >
                 {index + 1}
               </span>
               <div className="min-w-0">
-                <div className="text-[9px] tracking-[0.12em] text-muted uppercase">
+                <div className="text-eyebrow tracking-[0.12em] text-muted uppercase">
                   {card.label}
                 </div>
-                <p className="mt-0.5 text-[12px] leading-snug font-medium">
+                <p className="mt-0.5 text-meta leading-snug font-medium">
                   {card.headline || "—"}
                 </p>
                 {card.overlay && (
-                  <p className="mt-0.5 text-[10px] leading-snug text-muted">{card.overlay}</p>
+                  <p className="mt-0.5 text-eyebrow leading-snug text-muted">{card.overlay}</p>
                 )}
               </div>
             </li>
           ))}
         </ol>
         {!usingServerCards && (
-          <p className="mt-1.5 text-[10px] leading-snug text-muted/80">
+          <p className="mt-1.5 text-eyebrow leading-snug text-muted/80">
             A three-line approximation of what the teaser will say. The rendered preview
             replaces it.
           </p>
@@ -226,8 +226,8 @@ export function ScenePreview({
 
       {/* States ------------------------------------------------------------ */}
       {error && (
-        <div role="alert" className="rounded-lg border border-bad/35 bg-bad/[0.06] px-3 py-2">
-          <p className="text-[11.5px] leading-snug text-bad">{error}</p>
+        <div role="alert" className="rounded-control border border-bad/35 bg-bad/[0.06] px-3 py-2">
+          <p className="text-meta leading-snug text-bad">{error}</p>
           <div className="mt-1.5 flex gap-1.5">
             <button
               type="button"
@@ -235,14 +235,14 @@ export function ScenePreview({
                 setError(null);
                 void start();
               }}
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               Retry
             </button>
             <button
               type="button"
               onClick={() => setError(null)}
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               Dismiss
             </button>
@@ -251,14 +251,14 @@ export function ScenePreview({
       )}
 
       {connectionLost && !busy && (
-        <div className="rounded-lg border border-warn/25 bg-warn/[0.06] px-3 py-2">
-          <p className="text-[11.5px] leading-snug text-warn">
+        <div className="rounded-control border border-warn/25 bg-warn/[0.06] px-3 py-2">
+          <p className="text-meta leading-snug text-warn">
             We lost the status connection. The render may still be running.
           </p>
           <button
             type="button"
             onClick={() => void fetchPreview()}
-            className="btn btn-ghost mt-1.5 h-8 px-2.5 text-[11px]"
+            className="btn btn-ghost mt-1.5 h-11 lg:h-8 px-2.5 text-meta"
           >
             Reconnect
           </button>
@@ -266,11 +266,11 @@ export function ScenePreview({
       )}
 
       {busy && (
-        <div aria-live="polite" className="rounded-lg border border-line bg-card2/40 px-3 py-2">
-          <p className="text-[11.5px] font-medium">
+        <div aria-live="polite" className="rounded-control border border-line bg-card2/40 px-3 py-2">
+          <p className="text-meta font-medium">
             {status === "queued" ? "Queued" : "Rendering"} · {day.objective}
           </p>
-          <p className="mt-0.5 text-[10.5px] leading-snug text-muted">
+          <p className="mt-0.5 text-meta leading-snug text-muted">
             The server is assembling the teaser. You can leave and come back — this panel
             reconnects to the same job.
           </p>
@@ -283,7 +283,7 @@ export function ScenePreview({
 
       {status === "ready" && preview?.videoUrl && (
         <div className="space-y-1.5">
-          <div className="overflow-hidden rounded-xl border border-line bg-black">
+          <div className="overflow-hidden rounded-panel border border-line bg-black">
             <video
               controls
               muted
@@ -291,12 +291,12 @@ export function ScenePreview({
               preload="metadata"
               poster={preview.posterUrl ?? undefined}
               src={preview.videoUrl}
-              className="aspect-[9/16] w-full"
+              className="max-h-[70dvh] w-full object-contain"
             >
               Your browser cannot play this MP4. Use the download link.
             </video>
           </div>
-          <p className="text-[10px] leading-snug text-muted">
+          <p className="text-eyebrow leading-snug text-muted">
             {label}
             {preview.seconds ? ` · ${preview.seconds.toFixed(1)} s` : ""}
             {preview.width && preview.height ? ` · ${preview.width} × ${preview.height}` : ""}
@@ -305,7 +305,7 @@ export function ScenePreview({
             <a
               href={preview.videoUrl}
               download
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               Download MP4
             </a>
@@ -313,7 +313,7 @@ export function ScenePreview({
               type="button"
               onClick={() => void start()}
               disabled={starting}
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               Render again
             </button>
@@ -323,12 +323,12 @@ export function ScenePreview({
 
       {status === "stale" && preview?.videoUrl && (
         <div className="space-y-1.5">
-          <div className="rounded-lg border border-warn/25 bg-warn/[0.06] px-3 py-2">
-            <p className="text-[11.5px] leading-snug text-warn">
+          <div className="rounded-control border border-warn/25 bg-warn/[0.06] px-3 py-2">
+            <p className="text-meta leading-snug text-warn">
               Your scene or media changed. This is the last good preview.
             </p>
           </div>
-          <div className="overflow-hidden rounded-xl border border-line bg-black">
+          <div className="overflow-hidden rounded-panel border border-line bg-black">
             <video
               controls
               muted
@@ -336,25 +336,25 @@ export function ScenePreview({
               preload="metadata"
               poster={preview.posterUrl ?? undefined}
               src={preview.videoUrl}
-              className="aspect-[9/16] w-full"
+              className="max-h-[70dvh] w-full object-contain"
             >
               Your browser cannot play this MP4.
             </video>
           </div>
-          <p className="text-[10px] text-muted">{label} · outdated</p>
+          <p className="text-eyebrow text-muted">{label} · outdated</p>
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => void start()}
               disabled={starting}
-              className="btn btn-primary h-8 px-3 text-[11px]"
+              className="btn btn-primary h-11 lg:h-8 px-3 text-meta"
             >
               Render updated preview
             </button>
             <a
               href={preview.videoUrl}
               download
-              className="btn btn-ghost h-8 px-2.5 text-[11px]"
+              className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta"
             >
               Download MP4
             </a>
@@ -363,11 +363,11 @@ export function ScenePreview({
       )}
 
       {(status === "none" || status === "failed") && !busy && (
-        <div className="rounded-lg border border-line bg-card2/40 px-3 py-2.5">
+        <div className="rounded-control border border-line bg-card2/40 px-3 py-2.5">
           {status === "failed" && preview?.error ? (
-            <p className="text-[11.5px] leading-snug text-warn">{preview.error}</p>
+            <p className="text-meta leading-snug text-warn">{preview.error}</p>
           ) : (
-            <p className="text-[11.5px] leading-snug text-muted">
+            <p className="text-meta leading-snug text-muted">
               We can build this preview from branded text cards — no photos or clips needed.
             </p>
           )}
@@ -375,14 +375,14 @@ export function ScenePreview({
             type="button"
             onClick={() => void start()}
             disabled={starting}
-            className="btn btn-primary mt-2 h-9 w-full px-3 text-[12px]"
+            className="btn btn-primary mt-2 h-11 lg:h-9 w-full px-3 text-meta"
           >
             {starting ? "Starting…" : "Render 5-second preview"}
           </button>
         </div>
       )}
 
-      <p className="text-[10px] leading-snug text-muted/80">
+      <p className="text-eyebrow leading-snug text-muted/80">
         Rendering starts only on request. Local time is {zoneCity(timeZone)}; nothing is posted.
       </p>
     </div>

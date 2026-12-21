@@ -159,7 +159,7 @@ function Citation({ id, url }: { id: string; url: string }) {
         target="_blank"
         rel="noreferrer noopener"
         title={host}
-        className="inline-flex h-[17px] min-w-[21px] items-center justify-center rounded-[5px] border border-accentsoft/25 bg-accent/15 px-[5px] font-mono text-[9.5px] leading-none font-medium text-accentsoft/90 transition-colors hover:border-accentsoft/70 hover:bg-accent/30 hover:text-foreground"
+        className="inline-flex h-[17px] min-w-[21px] items-center justify-center rounded-[5px] border border-accentsoft/25 bg-accent/15 px-[5px] font-mono text-eyebrow leading-none font-medium text-accentsoft/90 transition-colors hover:border-accentsoft/70 hover:bg-accent/30 hover:text-foreground"
       >
         {id}
       </a>
@@ -192,7 +192,7 @@ function SectionBody({ section }: { section: Section }) {
             aria-hidden
             className="mt-[9px] h-1 w-1 shrink-0 rounded-full bg-accentsoft"
           />
-          <span className="min-w-0 text-[13.5px] leading-[1.75] text-muted">
+          <span className="min-w-0 max-w-[72ch] text-body leading-[1.75] text-muted">
             {inline(point, `s${section.id}-${i}`)}
           </span>
         </li>
@@ -215,7 +215,7 @@ function Unreadable({
       summary="What could not be read"
       meta={`${failed.length + unattributed.length}`}
     >
-      <p className="mb-2 text-[10.5px] leading-relaxed text-muted">
+      <p className="mb-2 text-eyebrow leading-relaxed text-muted">
         Neither of these is an absence of record — one is a page we could not
         open, the other named you but nothing else about you.
       </p>
@@ -223,7 +223,7 @@ function Unreadable({
         {failed.map((f) => (
           <li
             key={f.url}
-            className="flex items-start justify-between gap-2 text-[10.5px] leading-snug"
+            className="flex items-start justify-between gap-2 text-eyebrow leading-snug"
           >
             <span className="min-w-0 truncate text-muted">{host(f.url)}</span>
             <span className="shrink-0 text-warn/80">{f.reason}</span>
@@ -232,7 +232,7 @@ function Unreadable({
         {unattributed.map((u) => (
           <li
             key={u.url}
-            className="flex items-start justify-between gap-2 text-[10.5px] leading-snug"
+            className="flex items-start justify-between gap-2 text-eyebrow leading-snug"
           >
             <span className="min-w-0 truncate text-muted">
               {u.title || host(u.url)}
@@ -277,7 +277,7 @@ export function DossierPanel({
       ["summary", "overview", "highlights"].includes(s.id),
     );
     return brief.length ? brief : parsed.slice(0, 1);
-  }, [dossier?.answer]);
+  }, [dossier]);
 
   /* ---------------------------------------------------------------- empty -- */
   if (!dossier && !running) {
@@ -297,13 +297,13 @@ export function DossierPanel({
         </div>
         <div className="border-t border-line/70 px-5 py-4">
           {error && (
-            <p className="mb-3 rounded-lg border border-warn/25 bg-warn/[0.06] px-3 py-2 text-[12px] leading-snug text-warn">
+            <p className="mb-3 rounded-control border border-warn/25 bg-warn/[0.06] px-3 py-2 text-meta leading-snug text-warn">
               {error}
             </p>
           )}
           <button
             onClick={() => onBuild(false)}
-            className="btn btn-primary h-9 px-4 text-xs"
+            className="btn btn-primary h-11 px-4 text-meta lg:h-9"
           >
             Build the public record
           </button>
@@ -318,11 +318,11 @@ export function DossierPanel({
       <Panel className="p-5">
         <div className="flex items-center gap-2">
           <span className="pulse inline-block h-1.5 w-1.5 rounded-full bg-accentsoft" />
-          <h2 className="text-[11px] font-semibold tracking-[0.13em] text-foreground/90 uppercase">
+          <h2 className="text-meta font-semibold tracking-[0.13em] text-foreground/90 uppercase">
             Public record
           </h2>
         </div>
-        <p className="mt-2 text-[13px] font-medium" aria-live="polite">
+        <p className="mt-2 text-meta font-medium" aria-live="polite">
           {stage ?? "Searching public pages…"}
         </p>
         <div className="mt-4 space-y-2" aria-hidden>
@@ -351,7 +351,7 @@ export function DossierPanel({
             <button
               onClick={() => onBuild(true)}
               disabled={running}
-              className="btn btn-ghost h-7 px-2.5 text-[10.5px]"
+              className="btn btn-ghost h-7 px-2.5 text-eyebrow"
             >
               {running ? (stage ?? "Rebuilding…") : "Rebuild"}
             </button>
@@ -361,7 +361,7 @@ export function DossierPanel({
 
         {error && (
           <div className="relative px-5 pb-3">
-            <div className="rounded-lg border border-warn/25 bg-warn/[0.06] px-3 py-2 text-[11.5px] leading-snug text-warn">
+            <div className="rounded-control border border-warn/25 bg-warn/[0.06] px-3 py-2 text-meta leading-snug text-warn">
               {error}
             </div>
           </div>
@@ -376,10 +376,10 @@ export function DossierPanel({
             <div
               key={section.id}
               id={`dossier-${section.id}`}
-              className={`scroll-mt-20 px-5 py-4 ${isNotEstablished ? "bg-card2/40" : ""}`}
+              className={`scroll-mt-[calc(var(--header-h)+8px)] px-4 py-4 sm:px-6 ${isNotEstablished ? "bg-card2/40" : ""}`}
             >
               {section.id !== "summary" && section.id !== "overview" && (
-                <h3 className="mb-2 text-[9.5px] tracking-[0.13em] text-muted uppercase">
+                <h3 className="mb-2 text-eyebrow tracking-[0.13em] text-muted uppercase">
                   {section.title}
                 </h3>
               )}
@@ -396,7 +396,7 @@ export function DossierPanel({
         <button
           onClick={() => setShowSources((v) => !v)}
           aria-expanded={showSources}
-          className="group inline-flex items-center gap-1.5 text-[10.5px] tracking-wide text-muted uppercase transition-colors hover:text-foreground"
+          className="group inline-flex items-center gap-1.5 text-eyebrow tracking-wide text-muted uppercase transition-colors hover:text-foreground"
         >
           <span
             aria-hidden
@@ -411,17 +411,17 @@ export function DossierPanel({
           <ol className="grid gap-1.5 sm:grid-cols-2">
             {dossier.sources.map((s) => (
               <li key={s.id} className="flex items-start gap-2">
-                <span className="mt-[1px] inline-flex h-[15px] min-w-[19px] shrink-0 items-center justify-center rounded-[5px] border border-line bg-card2 px-1 font-mono text-[9px] text-muted">
+                <span className="mt-[1px] inline-flex h-[15px] min-w-[19px] shrink-0 items-center justify-center rounded-[5px] border border-line bg-card2 px-1 font-mono text-eyebrow text-muted">
                   {s.id}
                 </span>
                 <a
                   href={s.url}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="min-w-0 text-[11.5px] leading-snug text-muted transition-colors hover:text-foreground"
+                  className="min-w-0 text-meta leading-snug text-muted transition-colors hover:text-foreground"
                 >
                   <span className="text-accentsoft">{s.host}</span>
-                  <span className="block truncate">{s.title || s.url}</span>
+                  <span className="block break-words">{s.title || s.url}</span>
                 </a>
               </li>
             ))}
@@ -431,7 +431,7 @@ export function DossierPanel({
         <div className="space-y-2.5">
           <Unreadable failed={dossier.failed} unattributed={dossier.unattributed} />
           <p
-            className="text-[10px] leading-snug text-muted"
+            className="text-eyebrow leading-snug text-muted"
             title="Share of search results that could be opened and read. Lower coverage is not a verdict about you — paywalls and blocks are the usual cause."
           >
             {coverage}% of {dossier.searched} search results could be opened and

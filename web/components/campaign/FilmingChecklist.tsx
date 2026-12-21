@@ -40,8 +40,8 @@ export function FilmingChecklist({
 
   if (sessions.length === 0) {
     return (
-      <div className="rounded-xl border border-line bg-card2/40 px-4 py-6 text-center">
-        <p className="text-[13px] text-muted">
+      <div className="rounded-panel border border-line bg-card2/40 px-4 py-6 text-center">
+        <p className="text-meta text-muted">
           No day in this plan needs a camera. The plan runs on text, graphics and replies.
         </p>
       </div>
@@ -51,45 +51,45 @@ export function FilmingChecklist({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[20px] leading-tight font-semibold tracking-tight sm:text-[23px]">
+        <h2 className="text-title leading-tight font-semibold tracking-tight">
           Filming
         </h2>
-        <p className="text-[11px] text-muted tabular-nums">
+        <p className="text-meta text-muted tabular-nums">
           {sessions.length} session{sessions.length === 1 ? "" : "s"} ·{" "}
           {sessions.reduce((sum, session) => sum + session.day.minutes, 0)} min planned
         </p>
       </div>
-      <p className="text-[12px] leading-relaxed text-muted">
+      <p className="text-meta leading-relaxed text-muted">
         Recording happens in your own camera app. Marking a shot captured here updates the
         plan’s dependencies; it never marks a post as published.
       </p>
 
       <ul className="space-y-2">
         {sessions.map(({ day, shotItems, captured }) => (
-          <li key={day.id} className="rounded-xl border border-line bg-card2/40 p-3">
+          <li key={day.id} className="rounded-panel border border-line bg-card2/40 p-3 sm:p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <button
                   type="button"
                   onClick={() => onOpenDay(day.id)}
-                  className="text-left text-[13px] font-semibold hover:text-accentsoft hover:underline"
+                  className="text-left text-meta font-semibold hover:text-accentsoft hover:underline"
                 >
                   Day {day.day} · {day.objective}
                 </button>
-                <p className="mt-0.5 text-[11px] text-muted">
+                <p className="mt-0.5 text-meta text-muted">
                   {formatDate(day.date)} · {minutesText(day.minutes)} ·{" "}
                   {day.prepare.location || "Location not set"}
                 </p>
               </div>
               {shotItems > 0 && (
-                <span className="text-[10.5px] text-muted tabular-nums">
+                <span className="text-eyebrow text-muted tabular-nums">
                   {captured}/{shotItems} shots captured
                 </span>
               )}
             </div>
 
             {day.prepare.props.length > 0 && (
-              <p className="mt-1.5 text-[11px] leading-snug text-muted">
+              <p className="mt-1.5 text-meta leading-snug text-muted">
                 <span className="text-foreground/75">Props:</span>{" "}
                 {day.prepare.props.join(", ")}
               </p>
@@ -122,13 +122,13 @@ export function FilmingChecklist({
             )}
 
             {day.prepare.reusedFrom !== null && (
-              <p className="mt-1.5 rounded-lg border border-line/60 bg-card px-2.5 py-1.5 text-[11px] leading-snug text-muted">
+              <p className="mt-1.5 rounded-control border border-line/60 bg-card px-2.5 py-1.5 text-meta leading-snug text-muted">
                 Reuses material from day {day.prepare.reusedFrom} — nothing new to film.
               </p>
             )}
 
             {day.prepare.permission && (
-              <p className="mt-1.5 text-[10.5px] leading-snug text-warn/85">
+              <p className="mt-1.5 text-eyebrow leading-snug text-warn/85">
                 {day.prepare.permission}
               </p>
             )}
@@ -137,17 +137,17 @@ export function FilmingChecklist({
       </ul>
 
       {reusable.length > 0 && (
-        <section className="rounded-xl border border-line bg-card2/40 p-3">
-          <h3 className="text-[9.5px] tracking-[0.14em] text-muted uppercase">
+        <section className="rounded-panel border border-line bg-card2/40 p-3">
+          <h3 className="text-eyebrow tracking-[0.14em] text-muted uppercase">
             Reusable shots
           </h3>
-          <p className="mt-1 text-[11px] leading-snug text-muted">
+          <p className="mt-1 text-meta leading-snug text-muted">
             Material already planned elsewhere in this campaign. Nothing is downloaded or
             duplicated.
           </p>
           <ul className="mt-1.5 space-y-1">
             {reusable.map((day) => (
-              <li key={day.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11.5px]">
+              <li key={day.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-meta">
                 <span className="text-accentsoft/90">Day {day.day}</span>
                 <span className="min-w-0">{day.objective}</span>
                 <span className="text-muted">← from day {day.prepare.reusedFrom}</span>

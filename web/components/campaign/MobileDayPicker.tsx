@@ -39,7 +39,7 @@ export function MobileDayPicker({
   }
 
   return (
-    <div className="rounded-xl border border-line bg-card2/40 p-2">
+    <div className="rounded-panel border border-line bg-card2/40 p-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex gap-1" role="group" aria-label="Week">
           {[0, 1].map((index) => (
@@ -48,20 +48,20 @@ export function MobileDayPicker({
               type="button"
               onClick={() => setWeek(index)}
               aria-pressed={week === index}
-              className={`chip px-2.5 py-1 text-[11px] ${week === index ? "chip-active" : ""}`}
+              className={`chip min-h-11 px-2.5 py-1 text-meta lg:min-h-0 ${week === index ? "chip-active" : ""}`}
             >
               Week {index + 1}
             </button>
           ))}
         </div>
-        <button type="button" onClick={jumpToday} className="btn btn-ghost h-8 px-2.5 text-[11px]">
+        <button type="button" onClick={jumpToday} className="btn btn-ghost h-11 px-2.5 text-meta lg:h-8">
           Today
         </button>
       </div>
 
       <div
         ref={rowRef}
-        className="mt-2 flex gap-1.5 overflow-x-auto pb-1 scroll-thin"
+        className="scroll-x mt-2 flex gap-1.5 pb-1"
         aria-label={`Week ${week + 1} days`}
       >
         {weeks[week].map((day) => {
@@ -73,18 +73,18 @@ export function MobileDayPicker({
               onClick={() => onSelect(day.id)}
               aria-current={day.id === selectedId ? "true" : undefined}
               aria-label={`Day ${day.day}, ${shortDate(day.date)}: ${day.objective}`}
-              className={`flex min-h-[56px] min-w-[56px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border px-2 ${
+              className={`flex min-h-[56px] min-w-[56px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-control border px-2 ${
                 day.id === selectedId
                   ? "border-accentsoft/60 bg-accent/15"
                   : "border-line bg-card"
               }`}
             >
-              <span className="text-[13px] leading-none font-semibold tabular-nums">
+              <span className="text-meta leading-none font-semibold tabular-nums">
                 {day.day}
               </span>
-              <span className="text-[9px] leading-none text-muted">{shortDate(day.date)}</span>
+              <span className="text-eyebrow leading-none text-muted">{shortDate(day.date)}</span>
               <span
-                className={`text-[8.5px] leading-none ${
+                className={`text-eyebrow leading-none ${
                   flags.includes("completed")
                     ? "text-good"
                     : flags.includes("today")

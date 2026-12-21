@@ -86,14 +86,15 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
   }
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[320px_1fr]">
-      {/* What the model uses ------------------------------------------------- */}
-      <div className="panel h-fit p-4">
-        <div className="mb-3 text-[10px] tracking-widest text-muted uppercase">
-          What the model uses
-        </div>
+    <div className="@container">
+      <div className="grid gap-4 @3xl:grid-cols-[320px_minmax(0,1fr)]">
+        {/* What the model uses ----------------------------------------------- */}
+        <div className="panel h-fit p-4 @3xl:sticky @3xl:top-[calc(var(--header-h)+16px)] sm:p-5">
+          <div className="mb-3 text-eyebrow tracking-widest text-muted uppercase">
+            What the model uses
+          </div>
 
-        <dl className="space-y-1.5 text-xs">
+        <dl className="space-y-1.5 text-meta">
           <Row label="Address" value={p.address.full || "—"} />
           <Row
             label="Beds / baths"
@@ -106,14 +107,14 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
 
         <div className="my-4 h-px bg-line" />
 
-        <div className="mb-2 text-[10px] tracking-widest text-muted uppercase">Tone</div>
+        <div className="mb-2 text-eyebrow tracking-widest text-muted uppercase">Tone</div>
         <div className="grid grid-cols-2 gap-1.5">
           {TONES.map((item) => (
             <button
               key={item.id}
               onClick={() => setTone(item.id)}
               title={item.detail}
-              className={`chip px-2.5 py-1.5 text-center text-xs ${
+              className={`chip px-2.5 py-1.5 text-center text-meta ${
                 tone === item.id ? "chip-active" : ""
               }`}
             >
@@ -122,7 +123,7 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
           ))}
         </div>
 
-        <div className="mt-4 mb-2 text-[10px] tracking-widest text-muted uppercase">
+        <div className="mt-4 mb-2 text-eyebrow tracking-widest text-muted uppercase">
           Emphasize
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -134,7 +135,7 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
                 onClick={() =>
                   setFocus(active ? focus.filter((f) => f !== item) : [...focus, item])
                 }
-                className={`chip px-2.5 py-1 text-xs ${active ? "chip-active" : ""}`}
+                className={`chip px-2.5 py-1 text-meta ${active ? "chip-active" : ""}`}
               >
                 {item}
               </button>
@@ -142,7 +143,7 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
           })}
         </div>
 
-        <div className="mt-4 mb-2 flex items-center justify-between text-[10px] tracking-widest text-muted uppercase">
+        <div className="mt-4 mb-2 flex items-center justify-between text-eyebrow tracking-widest text-muted uppercase">
           <span>Length</span>
           <span className="font-mono text-foreground">{words} words</span>
         </div>
@@ -156,11 +157,11 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
           className="w-full accent-[var(--accent)]"
         />
 
-        <div className="mt-4 mb-2 text-[10px] tracking-widest text-muted uppercase">
+        <div className="mt-4 mb-2 text-eyebrow tracking-widest text-muted uppercase">
           Agent notes
         </div>
         {agent && (agent.name || agent.brokerage) && (
-          <p className="mb-2 text-[11px] leading-snug text-muted">
+          <p className="mb-2 text-meta leading-snug text-muted">
             In the voice of{" "}
             {[agent.name, agent.brokerage].filter(Boolean).join(" · ")}
           </p>
@@ -170,22 +171,22 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
           onChange={(e) => setNotes(e.target.value)}
           rows={4}
           placeholder="Great street, kitchen is original, deck needs work…"
-          className="field w-full resize-none p-2.5 text-xs leading-relaxed"
+          className="field w-full resize-none p-2.5 text-meta leading-relaxed"
         />
 
         <button
           onClick={generate}
           disabled={busy}
-          className="btn btn-primary mt-4 h-10 w-full text-sm"
+          className="btn btn-primary mt-4 h-11 lg:h-10 w-full text-body"
         >
           {busy ? "Writing…" : result ? "Rewrite description" : "Write the description"}
         </button>
         {busy && (
-          <p className="mt-2 text-[11px] text-muted">
+          <p className="mt-2 text-meta text-muted">
             One draft, then a fair-housing pass. About 15–25 seconds.
           </p>
         )}
-        {error && <p className="mt-2 text-[11px] text-bad">{error}</p>}
+        {error && <p className="mt-2 text-meta text-bad">{error}</p>}
       </div>
 
       {/* Output --------------------------------------------------------------- */}
@@ -195,7 +196,7 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
         )}
 
         {busy && !result && (
-          <div className="panel space-y-3 p-5">
+          <div className="panel min-h-[280px] space-y-3 p-5">
             {[92, 100, 96, 84, 88, 60].map((width, index) => (
               <div
                 key={index}
@@ -211,10 +212,10 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
             <div className="panel p-5">
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] tracking-widest text-muted uppercase">
+                  <span className="text-eyebrow tracking-widest text-muted uppercase">
                     {showDraft ? "Original draft" : "Final copy"}
                   </span>
-                  <span className="rounded-full border border-line px-2 py-0.5 text-[10px] text-muted">
+                  <span className="rounded-full border border-line px-2 py-0.5 text-eyebrow text-muted">
                     {result.tone}
                   </span>
                 </div>
@@ -222,12 +223,12 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
                   {result.edits.length > 0 && (
                     <button
                       onClick={() => setShowDraft((v) => !v)}
-                      className="btn btn-ghost h-7 px-2.5 text-[11px]"
+                      className="btn btn-ghost h-7 px-2.5 text-meta"
                     >
                       {showDraft ? "Show cleaned" : "Show original"}
                     </button>
                   )}
-                  <button onClick={copy} className="btn btn-ghost h-7 px-2.5 text-[11px]">
+                  <button onClick={copy} className="btn btn-ghost h-7 px-2.5 text-meta">
                     {copied ? "Copied ✓" : "Copy"}
                   </button>
                 </div>
@@ -238,9 +239,9 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
                 onChange={(e) => setText(e.target.value)}
                 readOnly={showDraft}
                 rows={15}
-                className="field w-full resize-y p-4 text-sm leading-7 max-w-[68ch]"
+                className="field max-w-[68ch] w-full min-h-[18rem] resize-y p-4 text-script leading-relaxed"
               />
-              <div className="mt-2 flex items-center justify-between text-[11px] text-muted">
+              <div className="mt-2 flex items-center justify-between text-meta text-muted">
                 <span>
                   {text.trim().split(/\s+/).filter(Boolean).length} words · model{" "}
                   <span className="font-mono">{result.model}</span>
@@ -253,6 +254,7 @@ export function DescriptionStudio({ listing }: { listing: ListingDetail }) {
           </>
         )}
       </div>
+      </div>
     </div>
   );
 }
@@ -261,10 +263,10 @@ function FairHousingPanel({ edits }: { edits: CopyResult["edits"] }) {
   if (edits.length === 0) {
     return (
       <div className="panel border-good/30 bg-good/[0.04] p-4">
-        <div className="flex items-center gap-2 text-sm text-good">
+        <div className="flex items-center gap-2 text-body text-good">
           <span>✓</span> Fair housing check passed
         </div>
-        <p className="mt-1 text-xs text-muted">
+        <p className="mt-1 text-meta text-muted">
           No phrases that state or imply a preference based on a protected class.
         </p>
       </div>
@@ -273,13 +275,13 @@ function FairHousingPanel({ edits }: { edits: CopyResult["edits"] }) {
 
   return (
     <div className="panel border-warn/30 p-4">
-      <div className="mb-3 flex items-center gap-2 text-sm text-warn">
+      <div className="mb-3 flex items-center gap-2 text-body text-warn">
         <span>⚠</span> Fair housing check — {edits.length} phrase
         {edits.length === 1 ? "" : "s"} rewritten
       </div>
       <ul className="space-y-2.5">
         {edits.map((edit, index) => (
-          <li key={index} className="panel-2 p-3 text-xs">
+          <li key={index} className="panel-2 p-3 text-meta">
             <div className="flex flex-wrap items-baseline gap-2">
               <span className="rounded bg-bad/10 px-1.5 py-0.5 text-bad line-through">
                 {edit.original}
@@ -288,7 +290,7 @@ function FairHousingPanel({ edits }: { edits: CopyResult["edits"] }) {
               <span className="rounded bg-good/10 px-1.5 py-0.5 text-good">
                 {edit.replacement}
               </span>
-              <span className="ml-auto rounded-full border border-line px-2 py-0.5 text-[10px] text-muted">
+              <span className="ml-auto rounded-full border border-line px-2 py-0.5 text-eyebrow text-muted">
                 {edit.category}
               </span>
             </div>
@@ -306,12 +308,12 @@ function EmptyState({ property }: { property: string }) {
       <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-line text-muted">
         ✎
       </div>
-      <p className="text-sm">No description yet</p>
-      <p className="mt-1 max-w-sm text-xs text-muted">
+      <p className="text-body">No description yet</p>
+      <p className="mt-1 max-w-sm text-meta text-muted">
         Pick a tone, add anything the MLS does not say, and hit write. The draft
         gets a fair-housing pass before you see it.
       </p>
-      <p className="mt-4 font-mono text-[11px] text-muted">{property}</p>
+      <p className="mt-4 font-mono text-meta text-muted">{property}</p>
     </div>
   );
 }

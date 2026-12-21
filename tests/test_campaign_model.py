@@ -111,12 +111,6 @@ class SettingsTest(unittest.TestCase):
     def test_legacy_browser_zone_is_canonicalized(self):
         self.assertEqual(settings(timeZone="Asia/Calcutta")["timeZone"], "Asia/Kolkata")
 
-    def test_more_than_three_channels_is_rejected(self):
-        expects_error(self, "at most three", lambda: settings(
-            channels=["instagram", "facebook", "youtube", "tiktok"],
-            primaryChannel="instagram",
-        ))
-
     def test_unknown_channel_is_rejected(self):
         expects_error(self, "unknown channel", lambda: settings(
             channels=["myspace"], primaryChannel="myspace"))
@@ -155,6 +149,15 @@ class SettingsTest(unittest.TestCase):
                           primaryChannel="instagram", secondaryChannel="facebook")
         self.assertEqual(merged["secondaryChannel"], "facebook")
         self.assertEqual(merged["extraChannels"], ["youtube"])
+
+    def test_more_than_three_channels_are_all_kept(self):
+        chosen = ["instagram", "facebook", "linkedin", "email", "tiktok"]
+        merged = settings(channels=chosen, primaryChannel="instagram",
+                          secondaryChannel="linkedin")
+        self.assertEqual(merged["channels"], chosen)
+        self.assertEqual(merged["primaryChannel"], "instagram")
+        self.assertEqual(merged["secondaryChannel"], "linkedin")
+        self.assertEqual(merged["extraChannels"], ["facebook", "email", "tiktok"])
 
     def test_daily_minutes_bounds(self):
         self.assertEqual(settings(dailyMinutes=5)["dailyMinutes"], 5)

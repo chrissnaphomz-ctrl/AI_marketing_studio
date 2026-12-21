@@ -34,12 +34,12 @@ export function TextField({
   return (
     <label className={`block ${className}`}>
       <span className="mb-1 flex items-baseline justify-between gap-2">
-        <span className="text-[10px] tracking-[0.12em] text-muted uppercase">
+        <span className="text-eyebrow tracking-[0.12em] text-muted uppercase">
           {label}
         </span>
         {maxLength !== undefined && (
           <span
-            className={`text-[10px] tabular-nums ${
+            className={`font-mono text-eyebrow tabular-nums ${
               value.length > maxLength * 0.95 ? "text-warn" : "text-muted/70"
             }`}
           >
@@ -55,9 +55,9 @@ export function TextField({
         maxLength={maxLength}
         disabled={disabled}
         spellCheck
-        className={`field w-full resize-y px-3 py-2 text-[13.5px] leading-relaxed ${mono ? "font-mono text-[12.5px]" : ""}`}
+        className={`field w-full resize-y px-3 py-2 text-script leading-relaxed ${mono ? "font-mono text-meta" : ""}`}
       />
-      {hint && <span className="mt-1 block text-[10.5px] leading-snug text-muted">{hint}</span>}
+      {hint && <span className="mt-1 block text-meta leading-snug text-muted">{hint}</span>}
     </label>
   );
 }
@@ -92,7 +92,7 @@ export function LineField({
 }) {
   return (
     <label className={`block ${className}`}>
-      <span className="mb-1 block text-[10px] tracking-[0.12em] text-muted uppercase">
+      <span className="mb-1 block text-eyebrow tracking-[0.12em] text-muted uppercase">
         {label}
       </span>
       <input
@@ -105,12 +105,12 @@ export function LineField({
         disabled={disabled}
         inputMode={inputMode}
         aria-invalid={error ? true : undefined}
-        className={`field h-9 w-full px-2.5 text-[13px] ${error ? "border-bad/60" : ""}`}
+        className={`field h-10 w-full px-2.5 text-body ${error ? "border-bad/60" : ""}`}
       />
       {error ? (
-        <span className="mt-1 block text-[10.5px] leading-snug text-bad">{error}</span>
+        <span className="mt-1 block text-meta leading-snug text-bad">{error}</span>
       ) : (
-        hint && <span className="mt-1 block text-[10.5px] leading-snug text-muted">{hint}</span>
+        hint && <span className="mt-1 block text-meta leading-snug text-muted">{hint}</span>
       )}
     </label>
   );
@@ -124,7 +124,7 @@ export function CopyButton({
   text,
   label = "Copy",
   copiedLabel = "Copied",
-  className = "btn btn-ghost h-9 px-3 text-[12px]",
+  className = "btn btn-ghost h-11 lg:h-9 px-3 text-meta",
   onCopied,
 }: {
   text: string;
@@ -167,7 +167,7 @@ export function CopyButton({
       </button>
       {state === "failed" && (
         <div className="mt-1.5">
-          <p className="text-[10.5px] leading-snug text-warn">
+          <p className="text-meta leading-snug text-warn">
             Your browser blocked the clipboard. Select the text below and copy it.
           </p>
           <textarea
@@ -177,7 +177,7 @@ export function CopyButton({
             rows={4}
             aria-label={`${label} — select and copy`}
             onFocus={(event) => event.currentTarget.select()}
-            className="field mt-1 w-full resize-y px-2.5 py-2 text-[12px] leading-relaxed"
+            className="field mt-1 w-full resize-y px-2.5 py-2 text-meta leading-relaxed"
           />
         </div>
       )}
@@ -201,7 +201,7 @@ export function CheckRow({
 }) {
   return (
     <label
-      className={`flex cursor-pointer items-start gap-2.5 rounded-lg px-1 py-1.5 ${
+      className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-control px-1 py-1.5 lg:min-h-9 ${
         disabled ? "opacity-60" : "hover:bg-card2/60"
       }`}
     >
@@ -214,12 +214,12 @@ export function CheckRow({
       />
       <span className="min-w-0">
         <span
-          className={`block text-[13px] leading-snug ${checked ? "text-muted line-through" : ""}`}
+          className={`block text-body leading-snug ${checked ? "text-muted line-through" : ""}`}
         >
           {label}
         </span>
         {detail && (
-          <span className="mt-0.5 block text-[10.5px] leading-snug text-muted">{detail}</span>
+          <span className="mt-0.5 block text-meta leading-snug text-muted">{detail}</span>
         )}
       </span>
     </label>
@@ -239,12 +239,12 @@ export function StepHeading({
   description?: string;
 }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h3 className="flex items-baseline gap-2 text-[12px] font-semibold tracking-[0.1em] text-foreground/85 uppercase">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-line/60 pb-1.5">
+      <h3 className="flex items-baseline gap-2 text-heading font-semibold tracking-tight">
         {step !== undefined && (
           <span
             aria-hidden
-            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-accentsoft/35 bg-accent/15 text-[9px] font-medium text-accentsoft"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-accentsoft/35 bg-accent/15 text-eyebrow font-medium text-accentsoft"
           >
             {step}
           </span>
@@ -253,7 +253,7 @@ export function StepHeading({
       </h3>
       {aside}
       {description && (
-        <p className="w-full text-[11.5px] leading-snug text-muted">{description}</p>
+        <p className="w-full max-w-[68ch] text-meta leading-snug text-muted">{description}</p>
       )}
     </div>
   );

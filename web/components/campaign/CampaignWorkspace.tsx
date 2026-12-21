@@ -8,6 +8,7 @@ import type {
   CampaignDay,
   CampaignDayStatus,
   CampaignSettings,
+  DayPreview,
   MetricDelta,
   PlacementStatus,
 } from "@/lib/types";
@@ -23,10 +24,11 @@ import { PresenceReview } from "./PresenceReview";
 import { FilmingChecklist } from "./FilmingChecklist";
 import { ResultsEntry, DeltasTable } from "./ResultsEntry";
 import { ReviewCard, RevisionReview } from "./RevisionReview";
-import { SettingsDrawer } from "./SettingsDrawer";
+import { SettingsSheet } from "./SettingsSheet";
 import { MobileDayPicker } from "./MobileDayPicker";
 import { ResultsTab } from "./ResultsTab";
 import { SideRail } from "./SideRail";
+import { ScenePreview } from "./ScenePreview";
 import { Announcer, editableDay, pickInitialDay, placementWord } from "./shared";
 import {
   dayById,
@@ -37,7 +39,16 @@ import {
   todayIso,
   zoneCity,
 } from "./logic";
-import { Panel, PanelHead, StatusChip, Alert } from "../ui";
+import {
+  Panel,
+  PanelHead,
+  StatusChip,
+  Alert,
+  Tabs,
+  BottomBar,
+  Sheet,
+  type TabItem,
+} from "../ui";
 
 type Tab = "plan" | "presence" | "filming" | "results";
 
@@ -80,6 +91,13 @@ export function CampaignWorkspace({
   const [deltas, setDeltas] = useState<MetricDelta[]>([]);
   const [busy, setBusy] = useState(false);
   const [proposalOpen, setProposalOpen] = useState(false);
+  // The preview is rendered exactly once. On a wide container it lives in the
+  // third rail; below that the same instance moves into a sheet, so a phone
+  // never has to scroll past the whole day to find the teaser.
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [livePreview, setLivePreview] = useState<DayPreview | null>(null);
+  const [wide, setWide] = useState(false);
+  const shellRef = useRef<HTMLDivElement | null>(null);
 
   // Drafts: the unsaved day, keyed by day id. The campaign itself stays the
   // saved truth; a draft is only ever an overlay on one day.
@@ -232,6 +250,18 @@ export function CampaignWorkspace({
     return () => window.removeEventListener("keydown", onKey);
   }, [utility]);
 
+  // The layout is chosen from the workspace's own width, not the viewport: the
+  // plan reserves a 320 px preview rail only when it actually has the room.
+  useEffect(() => {
+    const node = shellRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      setWide(entries[0].contentRect.width >= 1024);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [campaign]);
+
   /* ----------------------------------------------------------- hash nav --- */
 
   // A hash may name a day that arrives with the campaign, which is still
@@ -327,6 +357,30 @@ export function CampaignWorkspace({
   campaignRef.current = campaign;
   const draftsRef = useRef<Record<string, CampaignDay>>({});
   draftsRef.current = drafts;
+
+  // A day change clears the previous day's teaser and closes its sheet, then
+  // reads the stored preview record so the day's distribution cards can offer
+  // the existing file even before the preview panel is opened.
+  const revision = campaign?.revision ?? null;
+  useEffect(() => {
+    setLivePreview(null);
+    setPreviewOpen(false);
+    if (!selectedId) return;
+    const day = campaignRef.current?.days.find((item) => item.id === selectedId);
+    if (!day || day.format !== "reel") return;
+    let cancelled = false;
+    api
+      .preview(agent.id, day.id)
+      .then((result) => {
+        if (!cancelled) setLivePreview(result.preview);
+      })
+      .catch(() => {
+        /* the panel will surface the connection state when it is opened */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, selectedId, revision]);
 
   const save = useCallback(
     async (dayId: string) => {
@@ -617,7 +671,7 @@ export function CampaignWorkspace({
               <button
                 type="button"
                 onClick={onClose}
-                className="btn btn-ghost h-8 px-2.5 text-[11px]"
+                className="btn btn-ghost h-11 px-2.5 text-meta lg:h-9"
               >
                 Close
               </button>
@@ -644,16 +698,43 @@ export function CampaignWorkspace({
   const draftPresent = drafts[selected.id] !== undefined;
   const progress = progressOf(campaign);
   const checkpointDue = REVIEW_DAYS.includes(selected.day) && !hasCheckpoint(campaign, selected.day);
+  const isReel = selected.format === "reel";
+  // Exactly one ScenePreview instance: the rail when there is room, the sheet
+  // otherwise. The day's distribution cards read the same record through here.
+  const previewNode = (
+    <ScenePreview
+      key={selected.id}
+      agentId={campaign.agentId}
+      agentName={campaign.agentName}
+      day={selected}
+      timeZone={timeZone}
+      onPreview={setLivePreview}
+    />
+  );
+  const previewVideoUrl =
+    livePreview && (livePreview.status === "ready" || livePreview.status === "stale")
+      ? livePreview.videoUrl
+      : null;
+
+  const tabItems: TabItem<Tab>[] = TABS.map((item) => ({
+    ...item,
+    count: item.id === "results" ? campaign.checkpoints.length : undefined,
+  }));
+
+  function closeMenu(event: React.MouseEvent<HTMLElement>) {
+    event.currentTarget.closest("details")?.removeAttribute("open");
+  }
 
   return (
     <CampaignContext.Provider value={value}>
       <Panel className="min-w-0">
+        <div ref={shellRef} className="min-w-0">
         {/* Header ------------------------------------------------------- */}
-        <div className="border-b border-line/70 px-4 pt-4 sm:px-5">
+        <div className="border-b border-line/70 px-4 pt-4 sm:px-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h2 className="text-[15px] font-semibold tracking-tight">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-heading font-semibold tracking-tight">
                   14-day campaign
                 </h2>
                 <StatusChip tone="accent">Revision {campaign.revision}</StatusChip>
@@ -661,25 +742,28 @@ export function CampaignWorkspace({
                   <StatusChip tone="warn">Provisional</StatusChip>
                 )}
               </div>
-              <p className="mt-1 text-[11.5px] text-muted">
+              <p className="mt-1 text-meta text-muted tabular-nums">
                 {formatLongDate(campaign.days[0].date)} –{" "}
                 {formatLongDate(campaign.days[campaign.days.length - 1].date)} · {zoneCity(timeZone)} ·{" "}
                 {progress.tasksDone}/{progress.tasksTotal} tasks
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+
+            {/* One row from sm up. Below that the four utilities collapse into
+                one menu so the title and the date line keep their space. */}
+            <div className="hidden flex-wrap items-center gap-1.5 sm:flex">
               <a
                 href={api.campaignExportUrl(agent.id)}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="btn btn-ghost h-9 px-2.5 text-[11px]"
+                className="btn btn-ghost h-11 px-2.5 text-meta lg:h-9"
               >
                 Export ↗
               </a>
               <a
                 href={api.campaignExportUrl(agent.id, true)}
                 download={`campaign-${campaign.settings.startDate}.html`}
-                className="btn btn-ghost h-9 px-2.5 text-[11px]"
+                className="btn btn-ghost h-11 px-2.5 text-meta lg:h-9"
               >
                 Download
               </a>
@@ -687,7 +771,7 @@ export function CampaignWorkspace({
                 type="button"
                 onClick={() => setUtility(utility === "settings" ? "none" : "settings")}
                 aria-expanded={utility === "settings"}
-                className="btn btn-ghost h-9 px-2.5 text-[11px]"
+                className="btn btn-ghost h-11 px-2.5 text-meta lg:h-9"
               >
                 Settings
               </button>
@@ -695,79 +779,105 @@ export function CampaignWorkspace({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="btn btn-ghost h-9 px-2.5 text-[11px]"
+                  className="btn btn-ghost h-11 px-2.5 text-meta lg:h-9"
                 >
                   Close
                 </button>
               )}
             </div>
+
+            <details className="relative sm:hidden">
+              <summary className="btn btn-ghost h-11 list-none px-3 text-meta lg:h-10 [&::-webkit-details-marker]:hidden">
+                More
+              </summary>
+              <div className="absolute right-0 z-30 mt-1 w-52 rounded-control border border-line bg-card p-1 shadow-xl">
+                <a
+                  href={api.campaignExportUrl(agent.id)}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  onClick={closeMenu}
+                  className="flex min-h-11 items-center rounded-control px-3 text-meta hover:bg-card2"
+                >
+                  Export ↗
+                </a>
+                <a
+                  href={api.campaignExportUrl(agent.id, true)}
+                  download={`campaign-${campaign.settings.startDate}.html`}
+                  onClick={closeMenu}
+                  className="flex min-h-11 items-center rounded-control px-3 text-meta hover:bg-card2"
+                >
+                  Download
+                </a>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    closeMenu(event);
+                    setUtility("settings");
+                  }}
+                  className="flex min-h-11 w-full items-center rounded-control px-3 text-left text-meta hover:bg-card2"
+                >
+                  Settings
+                </button>
+                {onClose && (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      closeMenu(event);
+                      onClose();
+                    }}
+                    className="flex min-h-11 w-full items-center rounded-control px-3 text-left text-meta hover:bg-card2"
+                  >
+                    Close
+                  </button>
+                )}
+              </div>
+            </details>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Campaign sections"
-            className="mt-3 flex gap-1 overflow-x-auto scroll-thin"
-          >
-            {TABS.map((item) => (
-              <button
-                key={item.id}
-                role="tab"
-                type="button"
-                id={`campaign-tab-${item.id}`}
-                aria-selected={tab === item.id}
-                aria-controls="campaign-tabpanel"
-                onClick={() => selectTab(item.id)}
-                className={`shrink-0 border-b-2 px-3 py-2 text-[12px] transition-colors ${
-                  tab === item.id
-                    ? "border-accentsoft text-foreground"
-                    : "border-transparent text-muted hover:text-foreground"
-                }`}
-              >
-                {item.label}
-                {item.id === "results" && campaign.checkpoints.length > 0 && (
-                  <span className="ml-1.5 text-[10px] tabular-nums text-muted">
-                    {campaign.checkpoints.length}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
+          <Tabs
+            items={tabItems}
+            value={tab}
+            onChange={selectTab}
+            label="Campaign sections"
+            idBase="campaign"
+            className="mt-3"
+          />
         </div>
 
-        {utility === "settings" && (
-          <SettingsDrawer
-            campaign={campaign}
-            busy={building}
-            onBuild={build}
-            onClose={() => setUtility("none")}
-            stage={stage}
-            error={buildError}
-          />
-        )}
+        <SettingsSheet
+          open={utility === "settings"}
+          campaign={campaign}
+          busy={building}
+          onBuild={build}
+          onClose={() => setUtility("none")}
+          stage={stage}
+          error={buildError}
+        />
 
         {building && (
           <div className="border-b border-line/70 bg-card2/40 px-4 py-2" aria-live="polite">
-            <p className="text-[11.5px]">{stage ?? "Rebuilding the plan…"}</p>
+            <p className="text-meta">{stage ?? "Rebuilding the plan…"}</p>
           </div>
         )}
 
-        {/* Body --------------------------------------------------------- */}
-        <div
-          id="campaign-tabpanel"
-          role="tabpanel"
-          aria-labelledby={`campaign-tab-${tab}`}
-          tabIndex={-1}
-          className="p-3 sm:p-4"
-        >
-          {tab === "plan" && (
-            /* Two columns from lg: the day list and the work. The preview is a
-               panel inside the work column rather than a third rail — the page
-               caps its content at 1024 px, and a 296 px rail would leave the
-               editor under the brief's 440 px floor. Same rule the brief gives:
-               collapse the preview when the parent is narrower. */
-            <div className="grid min-w-0 gap-3 lg:grid-cols-[188px_minmax(0,1fr)]">
-              <div className="hidden min-w-0 lg:block">
-                <div className="lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-96px)]">
+        <div className="p-3 sm:p-4 lg:p-6">
+          <div
+            role="tabpanel"
+            id="campaign-panel-plan"
+            aria-labelledby="campaign-tab-plan"
+            tabIndex={-1}
+            hidden={tab !== "plan"}
+            className="@container min-w-0 outline-none"
+          >
+            {/*
+             * Three regions only when the workspace itself is wide enough:
+             * @3xl (768) gives the day list and the work; @5xl (1024) adds the
+             * 320 px preview rail. The rail is JS-gated on the same measure so
+             * the preview is mounted exactly once.
+             */}
+            <div className="grid min-w-0 gap-4 @3xl:grid-cols-[220px_minmax(0,1fr)] @5xl:grid-cols-[220px_minmax(0,1fr)_320px]">
+              <aside className="hidden min-w-0 @3xl:block">
+                <div className="sticky top-[calc(var(--header-h)+12px)] max-h-[calc(100dvh-var(--header-h)-24px)] overflow-y-auto scroll-thin">
                   <DayTimeline
                     campaign={campaign}
                     selectedId={selected.id}
@@ -775,9 +885,9 @@ export function CampaignWorkspace({
                     today={today}
                   />
                 </div>
-              </div>
+              </aside>
 
-              <div className="min-w-0 space-y-3">
+              <div className="min-w-0 space-y-4">
                 <PreLaunchNotice
                   campaign={campaign}
                   today={today}
@@ -785,7 +895,7 @@ export function CampaignWorkspace({
                 />
                 <FinishedNotice campaign={campaign} today={today} />
 
-                <div className="lg:hidden">
+                <div className="@3xl:hidden">
                   <MobileDayPicker
                     campaign={campaign}
                     selectedId={selected.id}
@@ -794,13 +904,13 @@ export function CampaignWorkspace({
                   />
                 </div>
 
-                <div className="lg:hidden">
+                <div className="@3xl:hidden">
                   <Panel>
                     <details className="group">
-                      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[11px] font-semibold text-foreground/85 [&::-webkit-details-marker]:hidden">
+                      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 text-meta font-semibold text-foreground/85 [&::-webkit-details-marker]:hidden">
                         <span
                           aria-hidden
-                          className="text-[9px] text-muted transition-transform group-open:rotate-90"
+                          className="text-eyebrow text-muted transition-transform group-open:rotate-90"
                         >
                           ▸
                         </span>
@@ -835,7 +945,7 @@ export function CampaignWorkspace({
 
                 {resultsOpen === selected.day && (
                   <Panel className="overflow-hidden">
-                    <div className="p-3">
+                    <div className="p-3 sm:p-4">
                       <ResultsEntry
                         campaign={campaign}
                         day={selected.day}
@@ -856,7 +966,7 @@ export function CampaignWorkspace({
                 {deltas.length > 0 && <DeltasTable deltas={deltas} />}
 
                 {campaign.proposal && !proposalOpen && (
-                  <button type="button" className="btn btn-ghost h-9 px-3 text-xs" onClick={() => setProposalOpen(true)}>
+                  <button type="button" className="btn btn-ghost h-11 px-3 text-meta lg:h-10" onClick={() => setProposalOpen(true)}>
                     Review pending revision
                   </button>
                 )}
@@ -880,7 +990,7 @@ export function CampaignWorkspace({
                   />
                 )}
 
-                <div id="campaign-day" className="min-w-0 scroll-mt-[84px]">
+                <div id="campaign-day" className="min-w-0 scroll-mt-[calc(var(--header-h)+8px)]">
                   <DayEditor
                     key={selected.id}
                     day={selected}
@@ -888,54 +998,138 @@ export function CampaignWorkspace({
                     timeZone={timeZone}
                     today={today}
                     draftPresent={draftPresent}
+                    previewVideoUrl={previewVideoUrl}
+                    showPreviewButton={isReel && !wide}
+                    onOpenPreview={() => setPreviewOpen(true)}
                     onMakeProposal={makeProposal}
                   />
                 </div>
+
+                {/* The day's primary action stays within thumb reach. */}
+                <BottomBar>
+                  <div className="flex items-center gap-2">
+                    {selected.status !== "done" ? (
+                      <button
+                        type="button"
+                        onClick={() => void setDayStatus(selected.id, "done")}
+                        disabled={busy}
+                        className="btn btn-primary h-11 flex-1 px-4 text-body"
+                      >
+                        Mark day {selected.day} complete
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void setDayStatus(selected.id, "planned")}
+                        disabled={busy}
+                        className="btn btn-ghost h-11 flex-1 px-4 text-body"
+                      >
+                        Reopen day {selected.day}
+                      </button>
+                    )}
+                    {isReel && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewOpen(true)}
+                        className="btn btn-ghost h-11 px-3 text-body"
+                      >
+                        Preview
+                      </button>
+                    )}
+                  </div>
+                </BottomBar>
               </div>
+
+              {wide && isReel && (
+                <aside className="hidden min-w-0 @5xl:block">
+                  <div className="sticky top-[calc(var(--header-h)+16px)] max-h-[calc(100dvh-var(--header-h)-32px)] overflow-y-auto pr-1 scroll-thin">
+                    {previewNode}
+                  </div>
+                </aside>
+              )}
             </div>
-          )}
 
-          {tab === "presence" && (
-            <PresenceReview
-              audit={campaign.audit}
-              settings={campaign.settings}
-              firstVideoDay={campaign.days.find((day) => day.format === "reel")?.day ?? null}
-              onOpenDay={() => {
-                const video = campaign.days.find((day) => day.format === "reel");
-                if (video) {
+            {!wide && isReel && (
+              <Sheet
+                open={previewOpen}
+                onClose={() => setPreviewOpen(false)}
+                title="5-second preview"
+                subtitle={selected.objective}
+              >
+                {previewNode}
+              </Sheet>
+            )}
+          </div>
+
+          <div
+            role="tabpanel"
+            id="campaign-panel-presence"
+            aria-labelledby="campaign-tab-presence"
+            tabIndex={-1}
+            hidden={tab !== "presence"}
+            className="min-w-0 outline-none"
+          >
+            {tab === "presence" && (
+              <PresenceReview
+                audit={campaign.audit}
+                settings={campaign.settings}
+                firstVideoDay={campaign.days.find((day) => day.format === "reel")?.day ?? null}
+                onOpenDay={() => {
+                  const video = campaign.days.find((day) => day.format === "reel");
+                  if (video) {
+                    setTab("plan");
+                    selectDay(video.id);
+                  }
+                }}
+              />
+            )}
+          </div>
+
+          <div
+            role="tabpanel"
+            id="campaign-panel-filming"
+            aria-labelledby="campaign-tab-filming"
+            tabIndex={-1}
+            hidden={tab !== "filming"}
+            className="min-w-0 outline-none"
+          >
+            {tab === "filming" && (
+              <FilmingChecklist
+                days={campaign.days}
+                onOpenDay={(dayId) => {
                   setTab("plan");
-                  selectDay(video.id);
-                }
-              }}
-            />
-          )}
+                  selectDay(dayId);
+                }}
+              />
+            )}
+          </div>
 
-          {tab === "filming" && (
-            <FilmingChecklist
-              days={campaign.days}
-              onOpenDay={(dayId) => {
-                setTab("plan");
-                selectDay(dayId);
-              }}
-            />
-          )}
-
-          {tab === "results" && (
-            <ResultsTab
-              campaign={campaign}
-              onOpenDay={openDayNumber}
-              onEnterResults={(day) => {
-                setTab("plan");
-                openDayNumber(day);
-                setResultsOpen(day);
-              }}
-              onProposal={makeProposal}
-              busy={busy}
-            />
-          )}
+          <div
+            role="tabpanel"
+            id="campaign-panel-results"
+            aria-labelledby="campaign-tab-results"
+            tabIndex={-1}
+            hidden={tab !== "results"}
+            className="min-w-0 outline-none"
+          >
+            {tab === "results" && (
+              <ResultsTab
+                campaign={campaign}
+                onOpenDay={openDayNumber}
+                onEnterResults={(day) => {
+                  setTab("plan");
+                  openDayNumber(day);
+                  setResultsOpen(day);
+                }}
+                onProposal={makeProposal}
+                busy={busy}
+              />
+            )}
+          </div>
         </div>
 
         <Announcer message={announcement} />
+        </div>
       </Panel>
     </CampaignContext.Provider>
   );

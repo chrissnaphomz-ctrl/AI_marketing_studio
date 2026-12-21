@@ -221,8 +221,6 @@ def normalize_settings(raw: Any, *, agents_area: str = "", handles: dict | None 
             raise CampaignError(f"Unknown channel {item!r}")
         if channel not in picked:
             picked.append(channel)
-    if len(picked) > 3:
-        raise CampaignError("Pick at most three channels; two is usually enough")
     merged["channels"] = picked
 
     primary = str(raw.get("primaryChannel") or "").strip().lower() or picked[0]
@@ -246,7 +244,7 @@ def normalize_settings(raw: Any, *, agents_area: str = "", handles: dict | None 
     if not secondary:
         # A second chosen channel is the default supporting channel.
         secondary = next((c for c in picked if c != primary), None)
-    # A third channel is allowed to be chosen but not promoted to a slot.
+    # Any further channel is allowed to be chosen but not promoted to a slot.
     merged["secondaryChannel"] = secondary
     merged["extraChannels"] = [c for c in picked if c not in {primary, secondary}]
 

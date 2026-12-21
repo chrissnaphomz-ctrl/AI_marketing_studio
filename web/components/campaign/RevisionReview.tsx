@@ -100,22 +100,22 @@ export function RevisionReview({
   return (
     <section
       aria-labelledby="revision-review"
-      className="rounded-xl border border-accentsoft/30 bg-accent/[0.05]"
+      className="rounded-panel border border-accentsoft/30 bg-accent/[0.05]"
     >
       <div className="border-b border-accentsoft/20 px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 id="revision-review" className="text-[13px] font-semibold">
+          <h3 id="revision-review" className="text-heading font-semibold tracking-tight">
             Proposed revision for day {proposal.forDay}
           </h3>
           <StatusChip tone="accent">Review</StatusChip>
-          <span className="text-[10.5px] text-muted">
+          <span className="text-eyebrow text-muted">
             {proposal.changes.length} change{proposal.changes.length === 1 ? "" : "s"}
           </span>
         </div>
-        <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+        <p className="mt-1 text-meta leading-relaxed text-muted">
           <span className="text-foreground/85">Observation —</span> {proposal.observation}
         </p>
-        <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+        <p className="mt-1 text-meta leading-relaxed text-muted">
           <span className="text-foreground/85">Proposed test —</span> {proposal.hypothesis}
         </p>
       </div>
@@ -147,7 +147,7 @@ export function RevisionReview({
       </ul>
 
       <div className="space-y-2 border-t border-line/60 px-3 py-2.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-muted">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-eyebrow text-muted">
           {affected.length > 0 && (
             <span>
               Also changes day{affected.length === 1 ? "" : "s"} {affected.join(", ")}
@@ -156,7 +156,7 @@ export function RevisionReview({
           {proposal.note && <span className="min-w-0">{proposal.note}</span>}
         </div>
         {locked.length > 0 && (
-          <p className="text-[10.5px] leading-snug text-muted">
+          <p className="text-eyebrow leading-snug text-muted">
             {locked.length} change{locked.length === 1 ? "" : "s"} left alone: locked text and
             finished days are records, and a revision never rewrites either.
           </p>
@@ -164,7 +164,7 @@ export function RevisionReview({
         {proposal.evidence.length > 0 && (
           <ul className="space-y-0.5">
             {proposal.evidence.map((item, index) => (
-              <li key={index} className="flex gap-1.5 text-[10.5px] leading-snug text-muted">
+              <li key={index} className="flex gap-1.5 text-eyebrow leading-snug text-muted">
                 <span aria-hidden className="text-muted/60">·</span>
                 <span>
                   {item.label}
@@ -176,17 +176,17 @@ export function RevisionReview({
         )}
 
         {error && (
-          <p role="alert" className="text-[11px] text-bad">
+          <p role="alert" className="text-meta text-bad">
             {error}
           </p>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <button
             type="button"
             onClick={() => void apply()}
             disabled={busy !== null || selectable.length === 0}
-            className="btn btn-primary h-10 px-4 text-[12.5px]"
+            className="btn btn-primary h-11 w-full px-4 text-body sm:w-auto"
           >
             {busy === "apply" ? "Applying…" : `Apply selected (${selected.size})`}
           </button>
@@ -194,7 +194,7 @@ export function RevisionReview({
             type="button"
             onClick={() => void keepCurrent()}
             disabled={busy !== null}
-            className="btn btn-ghost h-10 px-3 text-[12px]"
+            className="btn btn-ghost h-11 w-full px-3 text-meta sm:w-auto"
           >
             {busy === "keep" ? "Discarding…" : "Keep current plan"}
           </button>
@@ -202,7 +202,7 @@ export function RevisionReview({
             type="button"
             onClick={onLater}
             disabled={busy !== null}
-            className="btn btn-ghost h-10 px-3 text-[12px]"
+            className="btn btn-ghost h-11 w-full px-3 text-meta sm:w-auto"
             title="Hides this card until you reload. The suggestion is kept."
           >
             Review later
@@ -223,15 +223,15 @@ function ValueBox({
 }) {
   return (
     <div
-      className={`rounded-lg border px-2.5 py-2 ${
+      className={`rounded-control border px-2.5 py-2 ${
         tone === "proposed"
           ? "border-good/30 bg-good/[0.06]"
           : "border-line bg-card2/50"
       }`}
     >
-      <p className="text-[9px] tracking-[0.12em] text-muted uppercase">{label}</p>
+      <p className="text-eyebrow tracking-[0.12em] text-muted uppercase">{label}</p>
       <p
-        className={`mt-0.5 text-[12px] leading-snug ${
+        className={`mt-0.5 text-body leading-snug ${
           tone === "proposed" ? "text-good" : "text-muted"
         }`}
       >
@@ -260,10 +260,10 @@ export function ReviewCard({
   const done = campaign.checkpoints.some((checkpoint) => checkpoint.day === day);
   if (done) return null;
   return (
-    <div className="rounded-xl border border-warn/25 bg-warn/[0.06] px-3 py-2.5">
+    <div className="rounded-panel border border-warn/25 bg-warn/[0.06] px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <StatusChip tone="warn">Review due</StatusChip>
-        <p className="text-[12px] leading-snug">
+        <p className="text-meta leading-snug">
           Day {day} is a checkpoint. Results are optional — the plan runs without them.
         </p>
       </div>
@@ -272,7 +272,7 @@ export function ReviewCard({
           type="button"
           onClick={onEnter}
           disabled={busy}
-          className="btn btn-primary h-9 px-3 text-[11.5px]"
+          className="btn btn-primary h-11 lg:h-9 px-3 text-meta"
         >
           Enter results
         </button>
@@ -280,7 +280,7 @@ export function ReviewCard({
           type="button"
           onClick={onObservations}
           disabled={busy}
-          className="btn btn-ghost h-9 px-2.5 text-[11.5px]"
+          className="btn btn-ghost h-11 lg:h-9 px-2.5 text-meta"
         >
           Use observations only
         </button>
@@ -288,7 +288,7 @@ export function ReviewCard({
           type="button"
           onClick={onLater}
           disabled={busy}
-          className="btn btn-ghost h-9 px-2.5 text-[11.5px]"
+          className="btn btn-ghost h-11 lg:h-9 px-2.5 text-meta"
         >
           Remind me later
         </button>

@@ -197,31 +197,31 @@ export function ResultsEntry({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-[13px] font-semibold">
+          <h3 className="text-heading font-semibold tracking-tight">
             Results for day {day}
           </h3>
-          <p className="mt-0.5 text-[11px] leading-snug text-muted">
+          <p className="mt-0.5 text-meta leading-snug text-muted">
             Enter what the app actually showed. Leave a field blank if you did not look —
             blank is not the same as zero.
           </p>
         </div>
-        <button type="button" onClick={onCancel} className="btn btn-ghost h-8 px-2.5 text-[11px]">
+        <button type="button" onClick={onCancel} className="btn btn-ghost h-11 lg:h-8 px-2.5 text-meta">
           Close
         </button>
       </div>
 
       <ul className="space-y-2">
         {rows.map((row, index) => (
-          <li key={index} className="rounded-xl border border-line bg-card2/40 p-3">
+          <li key={index} className="@container rounded-panel border border-line bg-card2/40 p-3 sm:p-4">
             <div className="flex flex-wrap items-end gap-2">
               <label className="min-w-[140px] flex-1">
-                <span className="mb-1 block text-[9.5px] tracking-[0.12em] text-muted uppercase">
+                <span className="mb-1 block text-eyebrow tracking-[0.12em] text-muted uppercase">
                   Channel
                 </span>
                 <select
                   value={row.channel}
                   onChange={(event) => update(index, "channel", event.target.value)}
-                  className="field h-9 w-full px-2 text-[12.5px]"
+                  className="field h-9 w-full px-2 text-meta"
                 >
                   {available.map((channel) => (
                     <option key={channel} value={channel}>
@@ -231,65 +231,67 @@ export function ResultsEntry({
                 </select>
               </label>
               <label className="min-w-[140px] flex-1">
-                <span className="mb-1 block text-[9.5px] tracking-[0.12em] text-muted uppercase">
+                <span className="mb-1 block text-eyebrow tracking-[0.12em] text-muted uppercase">
                   Post (optional)
                 </span>
                 <input
                   value={row.postId}
                   onChange={(event) => update(index, "postId", event.target.value)}
                   placeholder="Link or short id"
-                  className="field h-9 w-full px-2 text-[12.5px]"
+                  className="field h-9 w-full px-2 text-meta"
                 />
               </label>
               {rows.length > 1 && (
                 <button
                   type="button"
                   onClick={() => setRows((current) => current.filter((_, position) => position !== index))}
-                  className="btn btn-ghost h-9 px-2.5 text-[11px] text-muted hover:text-bad"
+                  className="btn btn-ghost h-11 lg:h-9 px-2.5 text-meta text-muted hover:text-bad"
                 >
                   Remove
                 </button>
               )}
             </div>
 
-            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <div className="mt-3 grid grid-cols-1 gap-2 @sm:grid-cols-2 @3xl:grid-cols-3">
               {METRIC_FIELDS.map((field) => {
                 const key = `${index}-${field.key}`;
                 const error = fieldErrors[key];
                 return (
                   <label key={field.key} className="block">
                     <span className="mb-0.5 flex items-baseline justify-between gap-1">
-                      <span className="text-[9.5px] tracking-[0.1em] text-muted uppercase">
+                      <span className="text-eyebrow tracking-[0.1em] text-muted uppercase">
                         {field.label}
                       </span>
                       {field.unit && (
-                        <span className="text-[9px] text-muted/70">in {field.unit}</span>
+                        <span className="text-eyebrow text-muted/70">in {field.unit}</span>
                       )}
                     </span>
                     <input
                       value={row[field.key]}
                       onChange={(event) => update(index, field.key, event.target.value)}
                       inputMode="decimal"
-                      placeholder="not checked"
                       aria-invalid={error ? true : undefined}
-                      aria-label={`${channelLabel(row.channel)} ${field.label}${field.unit ? ` in ${field.unit}` : ""}`}
-                      className={`field h-9 w-full px-2 text-[12.5px] tabular-nums ${error ? "border-bad/60" : ""}`}
+                      aria-label={`${channelLabel(row.channel)} ${field.label}${field.unit ? ` in ${field.unit}` : ""} — leave blank if not measured`}
+                      className={`field h-10 w-full px-2 text-body tabular-nums ${error ? "border-bad/60" : ""}`}
                     />
-                    {error && <span className="mt-0.5 block text-[9.5px] text-bad">{error}</span>}
+                    {error && <span className="mt-0.5 block text-meta text-bad">{error}</span>}
                   </label>
                 );
               })}
             </div>
+            <p className="mt-2 text-meta leading-snug text-muted">
+              Blank means not measured — blank is not zero. A typed 0 is a measured zero.
+            </p>
 
             <label className="mt-2 block">
-              <span className="mb-0.5 block text-[9.5px] tracking-[0.1em] text-muted uppercase">
+              <span className="mb-0.5 block text-eyebrow tracking-[0.1em] text-muted uppercase">
                 Notes for this post
               </span>
               <input
                 value={row.notes}
                 onChange={(event) => update(index, "notes", event.target.value)}
                 placeholder="What you noticed, in your own words"
-                className="field h-9 w-full px-2 text-[12.5px]"
+                className="field h-9 w-full px-2 text-meta"
               />
             </label>
           </li>
@@ -300,17 +302,17 @@ export function ResultsEntry({
         <button
           type="button"
           onClick={() => setRows((current) => [...current, emptyRow(available[0] ?? "instagram")])}
-          className="btn btn-ghost h-9 px-2.5 text-[11px]"
+          className="btn btn-ghost h-11 lg:h-9 px-2.5 text-meta"
         >
           + Another channel
         </button>
-        <span className="text-[10px] text-muted">
+        <span className="text-eyebrow text-muted">
           Each channel is compared on its own; audiences are never added together.
         </span>
       </div>
 
       <label className="block">
-        <span className="mb-1 block text-[9.5px] tracking-[0.12em] text-muted uppercase">
+        <span className="mb-1 block text-eyebrow tracking-[0.12em] text-muted uppercase">
           Observations
         </span>
         <textarea
@@ -320,22 +322,23 @@ export function ResultsEntry({
           rows={3}
           maxLength={1200}
           placeholder="What did viewers save, reply to or ask? What could not be measured?"
-          className="field w-full px-3 py-2 text-[13px] leading-relaxed"
+          className="field w-full px-3 py-2 text-body leading-relaxed"
         />
       </label>
 
       {error && (
-        <p role="alert" className="text-[11.5px] leading-snug text-bad">
+        <p role="alert" className="text-meta leading-snug text-bad">
           {error}
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Sticky on a phone: the save action stays reachable under a long list. */}
+      <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-2 border-t border-line bg-background/95 px-1 pt-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] backdrop-blur">
         <button
           type="button"
           onClick={() => void submit()}
           disabled={busy}
-          className="btn btn-primary h-10 px-4 text-[12.5px]"
+          className="btn btn-primary h-11 flex-1 px-4 text-body sm:flex-none"
         >
           {busy ? "Saving…" : "Save results"}
         </button>
@@ -343,7 +346,7 @@ export function ResultsEntry({
           type="button"
           onClick={() => void observationsOnly()}
           disabled={busy}
-          className="btn btn-ghost h-10 px-3 text-[12px]"
+          className="btn btn-ghost h-11 px-3 text-meta"
         >
           Use observations only
         </button>
@@ -370,8 +373,8 @@ function countOrNull(raw: string): number | null {
 export function DeltasTable({ deltas }: { deltas: import("@/lib/types").MetricDelta[] }) {
   if (deltas.length === 0) return null;
   return (
-    <div className="rounded-xl border border-line bg-card2/40 p-3">
-      <h4 className="text-[9.5px] tracking-[0.14em] text-muted uppercase">
+    <div className="rounded-panel border border-line bg-card2/40 p-3">
+      <h4 className="text-eyebrow tracking-[0.14em] text-muted uppercase">
         Like-for-like change
       </h4>
       <ul className="mt-1.5 space-y-1">
@@ -380,7 +383,7 @@ export function DeltasTable({ deltas }: { deltas: import("@/lib/types").MetricDe
           return (
             <li
               key={`${delta.channel}-${delta.metric}-${index}`}
-              className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11.5px]"
+              className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-meta"
             >
               <span className="text-muted">{channelLabel(delta.channel)}</span>
               <span>{metricLabel(delta.metric)}</span>
@@ -392,7 +395,7 @@ export function DeltasTable({ deltas }: { deltas: import("@/lib/types").MetricDe
                   {rate}
                 </StatusChip>
               ) : (
-                <span className="text-[10.5px] text-muted">{delta.note || "no rate"}</span>
+                <span className="text-eyebrow text-muted">{delta.note || "no rate"}</span>
               )}
             </li>
           );

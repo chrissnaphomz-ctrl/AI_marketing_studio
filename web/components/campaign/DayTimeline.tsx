@@ -72,10 +72,10 @@ export function DayTimeline({
     <div className="flex min-w-0 flex-col">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 px-1 pb-2">
         <div className="min-w-0">
-          <h2 className="text-[11px] font-semibold tracking-[0.13em] text-foreground/90 uppercase">
+          <h2 className="text-meta font-semibold tracking-[0.13em] text-foreground/90 uppercase">
             Two weeks
           </h2>
-          <p className="mt-0.5 text-[10.5px] text-muted tabular-nums">
+          <p className="mt-0.5 text-eyebrow text-muted tabular-nums">
             {progress.tasksDone}/{progress.tasksTotal} tasks · {progress.daysDone} of{" "}
             {progress.daysTotal} days done
             {progress.daysSkipped > 0 && ` · ${progress.daysSkipped} skipped`}
@@ -84,7 +84,7 @@ export function DayTimeline({
         <button
           type="button"
           onClick={jumpToToday}
-          className="btn btn-ghost h-8 shrink-0 px-2.5 text-[11px]"
+          className="btn btn-ghost h-11 shrink-0 px-2.5 text-meta lg:h-8"
           title={inRange ? "Select today" : past ? "Campaign finished — open the summary" : "Campaign has not started — open preparation"}
         >
           Jump to today
@@ -96,7 +96,7 @@ export function DayTimeline({
           if (week.length === 0) return null;
           return (
             <section key={weekIndex} className="mt-2">
-              <h3 className="px-1 text-[9.5px] tracking-[0.14em] text-muted uppercase">
+              <h3 className="px-1 text-eyebrow tracking-[0.14em] text-muted uppercase">
                 Week {weekIndex + 1} · {formatDate(week[0].date)} – {formatDate(week[week.length - 1].date)}
               </h3>
               <ul className="mt-1 space-y-0.5">
@@ -155,14 +155,14 @@ function DayRow({
         ]
           .filter(Boolean)
           .join(". ")}
-        className={`flex min-h-[44px] w-full items-start gap-2.5 rounded-lg border px-2 py-1.5 text-left transition-colors ${
+        className={`flex min-h-11 w-full items-start gap-2.5 rounded-control border px-2 py-1.5 text-left transition-colors ${
           selected
             ? "border-accentsoft/55 bg-accent/12"
             : "border-transparent hover:border-line hover:bg-card2/70"
         }`}
       >
         <span
-          className={`mt-0.5 flex h-8 w-8 shrink-0 flex-col items-center justify-center rounded-lg border text-[11px] tabular-nums ${
+          className={`mt-0.5 flex h-8 w-8 shrink-0 flex-col items-center justify-center rounded-control border text-meta tabular-nums ${
             completed
               ? "border-good/35 bg-good/10 text-good"
               : skipped
@@ -173,20 +173,20 @@ function DayRow({
           }`}
         >
           <span className="leading-none font-semibold">{dayNumber(day.date)}</span>
-          <span className="mt-px text-[8px] leading-none opacity-75">
+          <span className="mt-px text-eyebrow leading-none opacity-75">
             {day.weekday.slice(0, 3)}
           </span>
         </span>
 
         <span className="min-w-0 flex-1">
           <span
-            className={`block truncate text-[12px] leading-snug font-medium ${
+            className={`block truncate text-meta leading-snug font-medium ${
               completed ? "text-muted" : ""
             }`}
           >
             {day.objective}
           </span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[9.5px] text-muted">
+          <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-eyebrow text-muted">
             <span>{FORMAT_LABELS[day.format]}</span>
             <span aria-hidden>·</span>
             <span className="tabular-nums">{minutesText(day.minutes)}</span>
@@ -234,16 +234,16 @@ export function PreLaunchNotice({
   const first = campaign.days[0];
   if (!first || today >= first.date) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-card2/50 px-3 py-2">
+    <div className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-card2/50 px-3 py-2">
       <StatusChip tone="accent">Preparation</StatusChip>
-      <p className="text-[11.5px] text-muted">
+      <p className="text-meta text-muted">
         Day 1 opens {formatDate(first.date)}. Until then, review the presence tab and the
         first day’s preparation.
       </p>
       <button
         type="button"
         onClick={onOpenFirst}
-        className="btn btn-ghost ml-auto h-8 px-2.5 text-[11px]"
+        className="btn btn-ghost ml-auto h-11 px-2.5 text-meta lg:h-8"
       >
         Open day 1
       </button>
@@ -263,8 +263,8 @@ export function FinishedNotice({
   const progress = progressOf(campaign);
   if (!last || today <= last.date) return null;
   return (
-    <div className="rounded-lg border border-good/30 bg-good/[0.06] px-3 py-2">
-      <p className="text-[11.5px] leading-snug text-good">
+    <div className="rounded-control border border-good/30 bg-good/[0.06] px-3 py-2">
+      <p className="text-meta leading-snug text-good">
         The 14 days are over. {progress.daysDone} of {progress.daysTotal} days were completed
         {progress.daysSkipped > 0 ? ` and ${progress.daysSkipped} skipped` : ""}. Open the
         Results tab for the recap and the next test.

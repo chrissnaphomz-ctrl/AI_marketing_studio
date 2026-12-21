@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { Job, ListingDetail, Photo } from "@/lib/types";
+import { Sheet } from "./ui";
 
 const PRESETS = [
   {
@@ -51,6 +52,7 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
   );
   const [error, setError] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const timers = useRef<Record<string, ReturnType<typeof setInterval>>>({});
 
   const active = photos.find((p) => p.id === activeId) ?? null;
@@ -141,46 +143,82 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
 
   if (photos.length === 0) {
     return (
-      <div className="panel p-8 text-center text-sm text-muted">
+      <div className="panel p-8 text-center text-body text-muted">
         This listing has no downloadable photos.
       </div>
     );
   }
 
+  const controls = (
+    <EditControls
+      preset={preset}
+      onPreset={setPreset}
+      prompt={prompt}
+      onPrompt={setPrompt}
+      quality={quality}
+      onQuality={setQuality}
+      running={running}
+      seconds={activeJob?.seconds ?? 0}
+      error={error}
+      lastPrompt={active?.editPrompt ?? null}
+      onRun={run}
+      disabled={!preset && !prompt.trim()}
+    />
+  );
+
   return (
     <div className="space-y-4">
-      <div className="flex gap-2 overflow-x-auto pb-1 scroll-thin">
-        {photos.map((photo) => {
-          const state = jobs[photo.id];
-          const isBusy = state && (state.status === "queued" || state.status === "running");
-          return (
-            <button
-              key={photo.id}
-              onClick={() => setActiveId(photo.id)}
-              className={`relative h-16 w-24 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
-                photo.id === activeId
-                  ? "border-accent ring-2 ring-accent/30"
-                  : "border-transparent opacity-70 hover:opacity-100"
-              }`}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={photo.editedUrl ?? photo.url}
-                alt=""
-                className="h-full w-full object-cover"
-              />
-              {photo.editedUrl && !isBusy && (
-                <span className="absolute top-1 right-1 rounded bg-good/90 px-1 text-[9px] font-medium text-black">
-                  edited
-                </span>
-              )}
-              {isBusy && <span className="absolute inset-0 bg-black/60 pulse" />}
-            </button>
-          );
-        })}
+      <div>
+        <div className="mb-1.5 flex items-baseline justify-between gap-2">
+          <span className="text-eyebrow tracking-[0.14em] text-muted uppercase">
+            {photos.length} photo{photos.length === 1 ? "" : "s"}
+          </span>
+          <span className="text-eyebrow text-muted/80">Swipe to browse</span>
+        </div>
+        <div
+          className="scroll-x flex gap-2 pb-1"
+          role="listbox"
+          aria-label="Photos"
+        >
+          {photos.map((photo, index) => {
+            const state = jobs[photo.id];
+            const isBusy = state && (state.status === "queued" || state.status === "running");
+            return (
+              <button
+                key={photo.id}
+                role="option"
+                aria-selected={photo.id === activeId}
+                aria-label={`Photo ${index + 1} of ${photos.length}${photo.editedUrl ? ", edited" : ""}`}
+                onClick={() => setActiveId(photo.id)}
+                className={`relative h-16 w-24 shrink-0 overflow-hidden rounded-control border-2 transition-all ${
+                  photo.id === activeId
+                    ? "border-accent ring-2 ring-accent/30"
+                    : "border-transparent opacity-70 hover:opacity-100"
+                }`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={photo.editedUrl ?? photo.url}
+                  alt=""
+                  width={96}
+                  height={64}
+                  loading="lazy"
+                  decoding="async"
+                  className="h-full w-full object-cover"
+                />
+                {photo.editedUrl && !isBusy && (
+                  <span className="absolute top-1 right-1 rounded bg-good/90 px-1 text-eyebrow font-medium text-black">
+                    edited
+                  </span>
+                )}
+                {isBusy && <span className="absolute inset-0 bg-black/60 pulse" />}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start">
         <div className="panel overflow-hidden">
           <div className="relative bg-card2">
             {active && (
@@ -195,20 +233,23 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
                         : active.editedUrl
                   }
                   alt=""
-                  className="max-h-[460px] w-full object-contain"
+                  width={active.width ?? 1200}
+                  height={active.height ?? 800}
+                  decoding="async"
+                  className="max-h-[52dvh] w-full object-contain lg:max-h-[520px]"
                 />
                 {active.editedUrl && !running && (
-                  <span className="absolute top-2 left-2 rounded-md bg-good/90 px-1.5 py-0.5 text-[10px] font-medium text-black">
+                  <span className="absolute top-2 left-2 rounded-control bg-good/90 px-1.5 py-0.5 text-eyebrow font-medium text-black">
                     {compare ? "original" : "edited"}
                   </span>
                 )}
                 {running && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 backdrop-blur-sm">
                     <div className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-                    <p className="text-xs text-white/80">
+                    <p className="text-meta text-white/80">
                       Editing with gpt-image-2 — {activeJob?.seconds ?? 0}s
                     </p>
-                    <p className="text-[11px] text-white/40">
+                    <p className="text-eyebrow text-white/40">
                       Typically 1–5 minutes. You can switch photos.
                     </p>
                   </div>
@@ -218,106 +259,154 @@ export function PhotoStudio({ listing }: { listing: ListingDetail }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2.5">
-            <span className="font-mono text-[11px] text-muted">
+            <span className="font-mono text-eyebrow text-muted">
               {active?.id} · {active?.width}×{active?.height}
             </span>
             {active?.editedUrl && (
               <>
                 <button
                   onClick={() => setCompare((v) => !v)}
-                  className="btn btn-ghost h-7 px-2.5 text-[11px]"
+                  className="btn btn-ghost h-11 lg:h-9 px-2.5 text-meta"
                 >
                   {compare ? "Show edited" : "Compare original"}
                 </button>
                 <a
                   href={active.editedUrl}
                   download
-                  className="btn btn-ghost h-7 px-2.5 text-[11px]"
+                  className="btn btn-ghost h-11 lg:h-9 px-2.5 text-meta"
                 >
                   Download ↓
                 </a>
               </>
             )}
             {activeJob?.error && (
-              <span className="text-[11px] text-bad">{activeJob.error}</span>
+              <span className="text-meta text-bad">{activeJob.error}</span>
             )}
+            <button
+              onClick={() => setEditOpen(true)}
+              className="btn btn-primary ml-auto h-11 lg:h-10 w-full px-4 text-body lg:hidden"
+            >
+              Edit this photo
+            </button>
           </div>
         </div>
 
-        <div className="panel h-fit p-4">
-          <div className="mb-2 text-[10px] tracking-widest text-muted uppercase">
-            Edit this photo
-          </div>
-
-          <div className="space-y-1.5">
-            {PRESETS.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => setPreset(preset === item.id ? "" : item.id)}
-                className={`w-full rounded-lg border p-2.5 text-left transition-colors ${
-                  preset === item.id
-                    ? "border-accent bg-accent/10"
-                    : "border-line hover:border-[#3a3a45]"
-                }`}
-              >
-                <div className="text-xs font-medium">{item.label}</div>
-                <div className="mt-0.5 text-[11px] leading-snug text-muted">
-                  {item.detail}
-                </div>
-              </button>
-            ))}
-          </div>
-
-          <div className="mt-3 mb-1.5 text-[10px] tracking-widest text-muted uppercase">
-            Or describe it
-          </div>
-          <textarea
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            rows={3}
-            placeholder="Add a dining table and four chairs under the window…"
-            className="field w-full resize-none p-2.5 text-xs leading-relaxed"
-          />
-
-          <div className="mt-3 mb-1.5 text-[10px] tracking-widest text-muted uppercase">
-            Quality
-          </div>
-          <div className="flex gap-1.5">
-            {QUALITY.map((level) => (
-              <button
-                key={level}
-                onClick={() => setQuality(level)}
-                className={`chip flex-1 px-2 py-1 text-xs capitalize ${
-                  quality === level ? "chip-active" : ""
-                }`}
-              >
-                {level}
-              </button>
-            ))}
-          </div>
-          <p className="mt-1.5 text-[10px] leading-snug text-muted">
-            low ≈ 1–2 min · medium ≈ 3–5 min · high is slower still
-          </p>
-
-          <button
-            onClick={run}
-            disabled={running || (!preset && !prompt.trim())}
-            className="btn btn-primary mt-3 h-10 w-full text-sm"
-          >
-            {running ? `Editing… ${activeJob?.seconds ?? 0}s` : "Apply edit"}
-          </button>
-          {error && <p className="mt-2 text-[11px] text-bad">{error}</p>}
-
-          {active?.editPrompt && !running && (
-            <div className="mt-3 border-t border-line pt-3">
-              <div className="mb-1 text-[10px] tracking-widest text-muted uppercase">
-                Last prompt
-              </div>
-              <p className="text-[11px] leading-snug text-muted">{active.editPrompt}</p>
-            </div>
-          )}
-        </div>
+        <div className="panel hidden h-fit p-4 lg:block">{controls}</div>
       </div>
+
+      <Sheet
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title="Edit this photo"
+        subtitle={
+          active ? `Photo ${active.idx} · ${active.width}×${active.height}` : undefined
+        }
+      >
+        {controls}
+      </Sheet>
+    </div>
+  );
+}
+
+function EditControls({
+  preset,
+  onPreset,
+  prompt,
+  onPrompt,
+  quality,
+  onQuality,
+  running,
+  seconds,
+  error,
+  lastPrompt,
+  onRun,
+  disabled,
+}: {
+  preset: string;
+  onPreset: (id: string) => void;
+  prompt: string;
+  onPrompt: (value: string) => void;
+  quality: (typeof QUALITY)[number];
+  onQuality: (value: (typeof QUALITY)[number]) => void;
+  running: boolean;
+  seconds: number;
+  error: string | null;
+  lastPrompt: string | null;
+  onRun: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <div>
+      <div className="mb-2 text-eyebrow tracking-[0.14em] text-muted uppercase">
+        Edit this photo
+      </div>
+
+      <div className="space-y-1.5">
+        {PRESETS.map((item) => (
+          <button
+            key={item.id}
+            onClick={() => onPreset(preset === item.id ? "" : item.id)}
+            className={`w-full rounded-control border p-2.5 text-left transition-colors ${
+              preset === item.id
+                ? "border-accent bg-accent/10"
+                : "border-line hover:border-[#3a3a45]"
+            }`}
+          >
+            <div className="text-meta font-medium">{item.label}</div>
+            <div className="mt-0.5 text-meta leading-snug text-muted">{item.detail}</div>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-3 mb-1.5 text-eyebrow tracking-[0.14em] text-muted uppercase">
+        Or describe it
+      </div>
+      <textarea
+        value={prompt}
+        onChange={(e) => onPrompt(e.target.value)}
+        rows={3}
+        placeholder="Add a dining table and four chairs under the window…"
+        className="field w-full resize-y p-2.5 text-meta leading-relaxed"
+      />
+
+      <div className="mt-3 mb-1.5 text-eyebrow tracking-[0.14em] text-muted uppercase">
+        Quality
+      </div>
+      <div className="flex gap-1.5">
+        {QUALITY.map((level) => (
+          <button
+            key={level}
+            onClick={() => onQuality(level)}
+            aria-pressed={quality === level}
+            className={`chip flex-1 px-2 py-1 text-meta capitalize ${
+              quality === level ? "chip-active" : ""
+            }`}
+          >
+            {level}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1.5 text-eyebrow leading-snug text-muted">
+        low ≈ 1–2 min · medium ≈ 3–5 min · high is slower still
+      </p>
+
+      <button
+        onClick={onRun}
+        disabled={running || disabled}
+        className="btn btn-primary mt-3 h-11 w-full text-body"
+      >
+        {running ? `Editing… ${seconds}s` : "Apply edit"}
+      </button>
+      {error && <p className="mt-2 text-meta text-bad">{error}</p>}
+
+      {lastPrompt && !running && (
+        <div className="mt-3 border-t border-line pt-3">
+          <div className="mb-1 text-eyebrow tracking-[0.14em] text-muted uppercase">
+            Last prompt
+          </div>
+          <p className="text-meta leading-snug text-muted">{lastPrompt}</p>
+        </div>
+      )}
     </div>
   );
 }
