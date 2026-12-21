@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import agent, config, campaign_model, dossier, gateway, marketing, mls, research, social, store, video
+from . import agent, config, campaign_model, dossier, gateway, marketing, mls, social, store, video
 
 app = FastAPI(title="AI Marketing Studio API", version="0.1.0")
 app.add_middleware(
@@ -94,10 +94,6 @@ class AgentEnrichRequest(BaseModel):
 class DossierRequest(BaseModel):
     """`refresh` re-runs even when a dossier is already stored."""
     refresh: bool = False
-
-
-class ResearchRequest(BaseModel):
-    query: str = Field(..., min_length=3, max_length=2000)
 
 
 class CampaignStartRequest(BaseModel):
@@ -985,6 +981,12 @@ def _locked_field_in(patch: dict, locked: Any) -> str | None:
     return None
 
 
+def _preview_fingerprint(agent_name: str, day: dict) -> str:
+    from . import campaign_motion
+
+    return campaign_motion.fingerprint(agent_name, day)
+
+
 def _stale_if_changed(agent_name: str, before: dict, after: dict) -> dict:
     """Carry the old preview forward, relabelled stale if its inputs moved.
 
@@ -996,7 +998,7 @@ def _stale_if_changed(agent_name: str, before: dict, after: dict) -> dict:
     preview = dict(before.get("preview") or _empty_preview())
     if preview.get("status") in ("ready", "stale"):
         was = preview.get("fingerprint")
-        now = campaign_model.preview_fingerprint(agent_name, after)
+        now = _preview_fingerprint(agent_name, after)
         if was and now != was:
             preview["status"] = "stale"
     return preview
@@ -1074,7 +1076,7 @@ def make_campaign_preview(agent_id: str, day_id: str) -> dict:
     if running:
         return {"jobId": running["id"], "status": running["status"], "reused": True}
 
-    fingerprint = campaign_model.preview_fingerprint(_agent_name(row), day)
+    fingerprint = _preview_fingerprint(_agent_name(row), day)
     preview = day.get("preview") or {}
     if preview.get("status") == "ready" and preview.get("fingerprint") == fingerprint \
             and preview.get("videoUrl"):
@@ -1089,7 +1091,7 @@ def make_campaign_preview(agent_id: str, day_id: str) -> dict:
         "agentId": agent_id, "dayId": day_id, "revision": campaign.get("revision"),
     })
     _spawn(job_id, _run_campaign_preview, job_id, agent_id, day_id,
-           campaign_model.preview_fingerprint(_agent_name(row), day), str(preview_dir))
+           fingerprint, str(preview_dir))
     return {"jobId": job_id, "status": "queued"}
 
 
@@ -1128,18 +1130,36 @@ def _run_campaign_preview(job_id: str, agent_id: str, day_id: str,
         store.update_job(job_id, "failed", error=_hint("campaign_video"))
         return
 
+    # Keep the previous fingerprint attached to the previous file until success.
     # Show the in-flight state on the day so a second tab (or a reload) sees
     # "rendering" instead of the previous preview with no sign of the job. The
     # last good file is kept, so the player still has something to show.
-    _set_preview(agent_id, day_id, {"status": "rendering", "fingerprint": fingerprint},
-                 touch=False)
+    _set_preview(agent_id, day_id, {"status": "rendering", "error": None}, touch=False)
+
+    def on_stage(message: str, fraction: float) -> None:
+        stage = {"stage": message, "progress": round(max(0.0, min(1.0, fraction)), 3)}
+        store.update_job(job_id, "running", result=stage)
 
     try:
-        # Positional, deliberately: the renderer's third parameter is the only
-        # one whose name is not agreed across the workstreams.
-        result = renderer.render_preview(day, _agent_name(row), Path(preview_dir))
-        if not isinstance(result, dict) or not result.get("videoPath"):
-            raise RuntimeError("the renderer returned no video")
+        from . import campaign_motion
+
+        try:
+            result = campaign_motion.render_motion_preview(
+                day, _agent_name(row), Path(preview_dir), on_stage=on_stage)
+            if not isinstance(result, dict) or not result.get("videoPath"):
+                raise RuntimeError("the renderer returned no video")
+        except Exception as motion_exc:  # noqa: BLE001 - the card teaser is the fallback
+            # The motion renderer draws every frame itself with Pillow, which
+            # can fail where FFmpeg's own text cards would not (a missing font
+            # asset, an unsupported filter). Fall back rather than leave the day
+            # without a preview; the stored `mode` and `label` say which
+            # renderer drew the file, so the substitution is never invisible.
+            traceback.print_exc()
+            if on_stage:
+                on_stage("Drawing text cards instead", 0.35)
+            result = renderer.render_preview(day, _agent_name(row), Path(preview_dir))
+            if not isinstance(result, dict) or not result.get("videoPath"):
+                raise RuntimeError("the card renderer returned no video") from motion_exc
         video_path = Path(result["videoPath"])
         poster_path = Path(result["posterPath"]) if result.get("posterPath") else None
         preview = {
@@ -1161,8 +1181,7 @@ def _run_campaign_preview(job_id: str, agent_id: str, day_id: str,
     except Exception as exc:  # noqa: BLE001 - a failed render is a shown error
         traceback.print_exc()
         message = _preview_error(exc)
-        _set_preview(agent_id, day_id, {"status": "failed", "fingerprint": fingerprint,
-                                        "error": message}, touch=False)
+        _set_preview(agent_id, day_id, {"status": "failed", "error": message}, touch=False)
         store.update_job(job_id, "failed", error=message)
         return
 
@@ -1640,14 +1659,6 @@ def _run_marketing(job_id: str, agent_id: str) -> None:
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True, "textModel": config.TEXT_MODEL, "imageModel": config.IMAGE_MODEL}
-
-
-@app.post("/api/research")
-async def web_research(req: ResearchRequest) -> dict:
-    try:
-        return await research.run_research(req.query)
-    except (research.ResearchError, research.ResearchToolError, gateway.GatewayError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.post("/api/lookup")

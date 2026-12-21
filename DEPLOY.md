@@ -20,7 +20,7 @@ run. It is declared in `render.yaml` and forwarded by `docker-compose.yml` like
 the other three, but it is a separate secret — a deployment that has not had it
 entered yet still searches the MLS and pulls closed sales, while presence fails
 with its own error line naming the missing key.
-The MCP research path has no search subscription: it uses a self-hosted SearXNG
+The public-record path has no search subscription: it uses a self-hosted SearXNG
 instance plus the official open-source MCP Fetch server. Docker Compose includes
 SearXNG; hosted deployments set `SEARXNG_URL` to an operator-owned instance.
 

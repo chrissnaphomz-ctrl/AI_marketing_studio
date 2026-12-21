@@ -383,7 +383,7 @@ export function ScenePreview({
       )}
 
       <p className="text-[10px] leading-snug text-muted/80">
-        Rendered locally with FFmpeg. Local time is {zoneCity(timeZone)}; nothing is posted.
+        Rendering starts only on request. Local time is {zoneCity(timeZone)}; nothing is posted.
       </p>
     </div>
   );

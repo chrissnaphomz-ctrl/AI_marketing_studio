@@ -454,16 +454,16 @@ printed. A single repo-root `.env` therefore serves both scripts.
 `api/config.py` imports the same `env_config` helper, so the platform and the
 scripts share one precedence rule.
 
-**MCP research.** `POST /api/research` accepts a query and lets the configured
-Claude model select tools over at most `AMS_RESEARCH_MAX_STEPS` iterations.
-The default catalog is `search.web_search` (self-hosted SearXNG) plus
-`fetch.fetch` (official MCP Fetch server over stdio). Search snippets cannot be
-cited as evidence: the loop requires fetched pages, compares at least two when
-possible, merges paginated chunks of the same URL, and performs a separate
-citation-audit model pass. Only source IDs backed by fetched URLs are converted
-to links. Tool/page content is explicitly treated as untrusted against prompt
-injection. `AMS_MCP_SERVERS` can add operator-trusted stdio or Streamable HTTP
-servers without code changes.
+**MCP search.** There is no research endpoint; the two features that need
+public evidence call the MCP toolbox inside their own jobs — `api/dossier.py`
+for the cited profile and the presence checks in `api/social.py`. The default
+catalog is `search.web_search` (self-hosted SearXNG) plus `fetch.fetch`
+(official MCP Fetch server over stdio). Search snippets cannot be cited as
+evidence: a page has to be fetched, comparisons need at least two when
+possible, paginated chunks of one URL are merged, and only source IDs backed by
+fetched URLs become links. Tool/page content is explicitly treated as untrusted
+against prompt injection. `AMS_MCP_SERVERS` can add operator-trusted stdio or
+Streamable HTTP servers without code changes.
 
 ## 7. Data contracts
 

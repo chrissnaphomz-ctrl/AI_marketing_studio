@@ -36,7 +36,6 @@ relative URLs).
 | `POST /api/agents/{id}/dossier` | starts the cited public-record write-up; `{refresh: true}` rebuilds one already stored |
 | `GET /api/agents/{id}/marketing` | saved portfolio draft + presence strategy and an in-flight `jobId` |
 | `POST /api/agents/{id}/marketing` | generate both as a background job; `{refresh: true}` regenerates without discarding the previous result on failure |
-| `POST /api/research` | Claude-directed MCP research: iterative search, page reads, cross-check and linked citations |
 
 Image edits take 80–310 s on this gateway, so they run as jobs with polling
 rather than a blocking request. Reloading the page reattaches to a running job.
@@ -94,21 +93,21 @@ sets it automatically); `MONID_BASE_URL`
 (defaults to `https://api.monid.ai`) and `AMS_PAID_LOG_DIR` (defaults to
 `data/paid-calls/`).
 
-## Local MCP research
+## Local MCP search
 
-`POST /api/research` takes `{ "query": "..." }`. Claude dynamically chooses
-from the tool schemas exposed by two local MCP servers:
+The public-record work runs on two local MCP servers rather than a search
+subscription; there is no HTTP route for it:
 
 - `search.web_search` — the bundled MCP server over self-hosted SearXNG;
 - `fetch.fetch` — the official open-source `mcp-server-fetch`, launched over
-  stdio for each research session and respecting robots.txt and private-IP
-  protections.
+  stdio for each session and respecting robots.txt and private-IP protections.
 
-The loop searches, fetches primary pages, performs follow-up searches when
-needed, requires at least two fetched sources, synthesizes with `[S1]` markers,
-then runs a second citation-audit pass before turning markers into source links.
-Page text is treated as untrusted evidence rather than instructions. Compose
-starts SearXNG on `127.0.0.1:8888`; a non-Compose run can set `SEARXNG_URL`.
+`api/research_mcp.py` combines them into one toolbox, and the two features that
+need evidence call it inside their own jobs: `api/dossier.py` (the cited
+public-record profile) and the presence checks in `api/social.py`. Searches
+return snippets only, so a claim needs a fetched page behind it, and page text
+is treated as untrusted evidence rather than instructions. Compose starts
+SearXNG on `127.0.0.1:8888`; a non-Compose run can set `SEARXNG_URL`.
 Additional operator-trusted stdio or Streamable HTTP MCP servers can be supplied
 through `AMS_MCP_SERVERS` as a JSON array.
 
@@ -183,7 +182,9 @@ board, so its `cutUrl` is the original, while `_03` and `_05` cut from their edi
 
 ## Video reel
 
-`api/video.py` plans and renders; ffmpeg does the encoding.
+`api/video.py` plans and renders property reels. Video generation starts only
+when you select **Make the video** (`POST /api/listings/{id}/reel`). Opening the
+Video reel tab reads saved output and job status; it does not start a render.
 
 - **ffmpeg is a system dependency.** The renderer shells out to `ffmpeg`
   resolved from `PATH` (`/usr/bin/ffmpeg` here) and raises `VideoError` when it
@@ -280,7 +281,7 @@ reload through `dossierJob` on `GET /api/agents/current`, the same way
 `job` does for enrichment, and is stored as `dossier` / `dossierFetchedAt` /
 `dossierError` on the agents row (`store.init()` ALTERs the three columns in).
 
-The writer is constrained the way the research loop is: every factual sentence
+The writer is constrained the way the dossier is: every factual sentence
 carries a `[S1]` marker, a second pass audits every claim against the fetched
 text, and markers that name no real source are dropped rather than rendered.
 Page text is untrusted evidence, never instructions.

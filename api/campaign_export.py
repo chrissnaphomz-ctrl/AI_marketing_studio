@@ -187,8 +187,6 @@ a{color:inherit;text-decoration:none}h1{font-size:26pt}h2{font-size:18pt}.hero{p
 .day,.placement,.change,.lead,.note{break-inside:avoid}h2,h3,h4{break-after:avoid}.scene,.slide,.frame{break-inside:avoid}table{font-size:9.5pt}thead{display:table-header-group}}
 """
 
-_VOID = ("meta", "br", "hr", "link", "img", "input")
-
 
 # --------------------------------------------------------------------------- #
 # primitives

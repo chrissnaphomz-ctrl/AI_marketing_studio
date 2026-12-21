@@ -39,3 +39,6 @@ image_test/final_image/logs/*.json
 
 # Local UI reference captures
 Screenshot From *.png
+
+# Local vendor captures, briefs and reference trees (not published)
+claude/

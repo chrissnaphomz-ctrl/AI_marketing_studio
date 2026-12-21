@@ -634,7 +634,3 @@ def media_url(absolute_path: str) -> str:
         return "/media/" + p.relative_to(config.DATA_DIR).as_posix()
     except ValueError:
         return "/media/" + p.name
-
-
-def as_jsonable(value: Any) -> Any:
-    return json.loads(json.dumps(value, default=str))

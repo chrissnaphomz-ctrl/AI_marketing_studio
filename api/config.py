@@ -54,12 +54,11 @@ MONID_BASE_DEFAULT = "https://api.monid.ai"
 MONID_KEY_VAR = "MONID_API_KEY"
 MONID_TIMEOUT_S = int(os.environ.get("AMS_AGENT_TIMEOUT", "180"))
 
-# Free, self-hosted research stack. SearXNG supplies metasearch without an API
+# Free, self-hosted search stack. SearXNG supplies metasearch without an API
 # subscription; page reading is provided by the official MCP Fetch server.
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888").rstrip("/")
+# Still the model the cited writers use (marketing, dossier, campaign planning).
 RESEARCH_MODEL = os.environ.get("AMS_RESEARCH_MODEL", "anthropic/claude-sonnet-5.5")
-RESEARCH_MAX_STEPS = int(os.environ.get("AMS_RESEARCH_MAX_STEPS", "8"))
-RESEARCH_TIMEOUT_S = int(os.environ.get("AMS_RESEARCH_TIMEOUT", "45"))
 
 # Cheapest text model enabled on this key. Only three of the 14 listed models
 # answer 200 for this organization: claude-sonnet-5.5, claude-opus-5.5,

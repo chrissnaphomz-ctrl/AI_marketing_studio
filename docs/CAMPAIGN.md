@@ -41,10 +41,16 @@ Day 14 records final results but has no remaining work to revise. And applying a
 accepted, unlocked, future-dated changes — a locked path, a day already marked
 done and a path that no longer exists are each refused and reported separately.
 
-The preview render and the campaign generation are background jobs polled
-through `GET /api/jobs/{id}`, like every other long job in the app. A preview
-render is the only campaign route that shells out; it needs a system `ffmpeg`
-and `ffprobe` on `PATH`.
+Plan generation and preview rendering are separate background jobs, both polled
+through `GET /api/jobs/{id}`. Building or editing a plan does not render video.
+Opening a day or reloading the page reads preview status and can reattach to a
+running job. Only **Render 5-second preview** (the day’s preview `POST`) can start
+one. Rendering needs system `ffmpeg` and `ffprobe` on `PATH`. The teaser is
+drawn locally — every frame, including the type, comes from the day's own
+script, so no generated footage or lettering can appear. If that renderer
+fails (a missing font asset, an FFmpeg it cannot use), the day falls back to
+the older text-card teaser rather than losing its preview, and the finished
+preview's label names the renderer that drew it.
 
 `GET .../campaign/export` is the same document described below, served with the
 same headers as the legacy portfolio route: a `default-src 'none'` CSP, `nosniff`
@@ -164,9 +170,10 @@ Nothing in them may be loaded into a demo database as a real agent.
 2. Correct a handle, choose text-only production, build the plan.
 3. Open the first video day. Edit the hook and save; reload and confirm the day
    and the text come back.
-4. Render the 5-second preview from text cards. Navigate away, come back, play
-   it, download it. Change a visual line and confirm the old preview is marked
-   stale while the file still plays.
+4. Select **Render 5-second preview**. Navigate away, come back, play it, and
+   download it. Check the finished preview’s label to see which renderer drew
+   it. Change a visual line and confirm the old preview is marked stale while
+   the file still plays.
 5. Enter a measured zero at day 7 and leave another metric blank. Propose a
    week-two change, keep one edited line locked, reject one suggestion, apply
    another.
@@ -176,10 +183,10 @@ Nothing in them may be loaded into a demo database as a real agent.
 
 ## Known limitations
 
-- **FFmpeg teaser only.** The preview is a five-second assembly of text cards
-  (and approved stills where they exist). It is not the Reel the agent will film,
-  and no narration, voice or generated footage is produced. The full spoken
-  script stays in the recording guide.
+- **A teaser, not a finished reel.** The five-second MP4 shows selected lines
+  from the script. It does not film the agent, use uploaded media, or narrate
+  the script. The full spoken copy and filming instructions stay in the
+  recording guide.
 - **No social integration.** Nothing is posted, scheduled or read back
   automatically. A placement marked posted is the agent's own record. Every
   metric in the document was typed by the agent at a checkpoint.

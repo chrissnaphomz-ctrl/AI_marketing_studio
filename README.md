@@ -2,9 +2,10 @@
 
 A tool that turns an MLS listing — given as a `listing_id` or a street `address` — into a complete listing dataset, its photo set, marketing-oriented edited images, and a short video reel cut from the photos.
 
-The API also includes a keyless, self-hosted MCP research path: SearXNG for
-metasearch, the official MCP Fetch server for readable page extraction, and a
-Claude-directed search/read/compare loop that returns linked source citations.
+The agent profile is backed by a keyless, self-hosted MCP search path: SearXNG
+for metasearch and the official MCP Fetch server for readable page extraction.
+There is no HTTP route for it — the dossier and the online-presence checks call
+it inside their own jobs and keep only claims that a fetched page supports.
 
 It is being built from two reference products: the "Studio" flow at `https://snappy-agents-ten.vercel.app/#/studio` and the image generation service at `https://gen.trysnaphomz.com/`.
 
