@@ -36,6 +36,9 @@ relative URLs).
 | `POST /api/agents/{id}/dossier` | starts the cited public-record write-up; `{refresh: true}` rebuilds one already stored |
 | `GET /api/agents/{id}/marketing` | saved portfolio draft + presence strategy and an in-flight `jobId` |
 | `POST /api/agents/{id}/marketing` | generate both as a background job; `{refresh: true}` regenerates without discarding the previous result on failure |
+| `GET /api/agents/{id}/skill-campaign` | the stored seven-day skill plan, plus any generation running now so a reloaded page reattaches |
+| `POST /api/agents/{id}/skill-campaign` | build (or join) the seven-day plan as a background job; nothing is stored unless every quality gate passes |
+| `GET /api/agents/{id}/skill-campaign/export` | the seven-day plan as one self-contained HTML page |
 
 Image edits take 80–310 s on this gateway, so they run as jobs with polling
 rather than a blocking request. Reloading the page reattaches to a running job.

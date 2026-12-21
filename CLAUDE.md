@@ -137,6 +137,9 @@ Both scripts call `env_config.load_key(var, script_dir)`; `api/config.py` import
 ## Docs map
 
 - [Agent campaigns](docs/CAMPAIGN.md) — 14-day planning, FFmpeg previews, checkpoints, revisions and HTML export.
+- [Skill orchestration](docs/SKILLS-ORCHESTRATOR.md) — the seven-day plan: which of the 53 vendored marketing
+  skills apply to an agent, the roster rules, the quality gates and the regeneration loop (ADR-006).
+- [The agent record](docs/agent-data/README.md) — the complete JSON a name search returns, field by field, with provenance (MLS v3/v2, Monid, SearXNG) and the `null`-vs-`0` rule. Start here before changing `agent.py`, `social.py` or `dossier.py`.
 
 - `README.md` — project overview, status table, quick start.
 - `tests/` — offline `unittest` suite (campaign planner/model/export). Run it with `.venv/bin/python -m unittest discover -s tests`; nothing in it touches the network.

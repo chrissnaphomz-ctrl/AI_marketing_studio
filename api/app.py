@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import json
 import io
 import threading
 import time
@@ -23,7 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import agent, config, campaign_model, dossier, gateway, marketing, mls, social, store, video
+from . import (agent, campaign_model, config, dossier, gateway, marketing, mls, skill_campaign,
+               skill_campaign_export, social, store, video)
 
 app = FastAPI(title="AI Marketing Studio API", version="0.1.0")
 app.add_middleware(
@@ -1590,6 +1592,153 @@ def export_agent_campaign(agent_id: str, download: bool = False):
 
 
 # --------------------------------------------------------------------------- #
+# the skill-planned campaign
+# --------------------------------------------------------------------------- #
+
+class SkillCampaignRequest(BaseModel):
+    refresh: bool = False
+    channels: list[str] | None = None
+    objective: str | None = None
+    optIns: list[str] | None = None
+    startDate: str | None = None
+
+
+def _skill_settings(body: SkillCampaignRequest | None) -> dict:
+    body = body or SkillCampaignRequest()
+    settings = {
+        "channels": body.channels or ["instagram", "facebook", "linkedin", "email"],
+        "objective": body.objective or "inquiries",
+        "optIns": body.optIns or [],
+    }
+    if body.startDate:
+        settings["startDate"] = body.startDate
+    return settings
+
+
+@app.get("/api/agents/{agent_id}/skill-campaign")
+def get_agent_skill_campaign(agent_id: str) -> dict:
+    """The stored seven-day plan, plus any run in progress so the UI can reattach."""
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    running = store.running_agent_job(agent_id, "skill_campaign")
+    return {"campaign": row.get("skill_campaign"),
+            "jobId": running["id"] if running else None,
+            "jobStatus": running["status"] if running else None}
+
+
+@app.post("/api/agents/{agent_id}/skill-campaign")
+def start_agent_skill_campaign(agent_id: str, req: SkillCampaignRequest) -> dict:
+    """Start (or join) the skill-planned campaign.
+
+    Same three answers as the 14-day route: join an identical running job, return the
+    stored plan when no refresh was asked for, otherwise queue a new job. Nothing is
+    written until the QA gates pass inside the job.
+    """
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    settings = _skill_settings(req)
+
+    running = store.running_agent_job(agent_id, "skill_campaign")
+    if running:
+        request = running.get("request") or {}
+        same = bool(request.get("refresh")) == bool(req.refresh) and \
+            (request.get("settings") or {}) == settings
+        if same:
+            return {"jobId": running["id"], "status": running["status"], "reused": True}
+        raise HTTPException(status_code=409,
+                            detail="a skill campaign is already being generated for this "
+                                   "agent; wait for it to finish")
+
+    stored = row.get("skill_campaign")
+    if isinstance(stored, dict) and stored.get("days") and not req.refresh:
+        return {"campaign": stored, "status": "done", "cached": True}
+
+    job_id = store.new_job("skill_campaign", None, None,
+                           {"agentId": agent_id, "refresh": req.refresh, "settings": settings})
+    _spawn(job_id, _run_skill_campaign, job_id, agent_id, settings)
+    return {"jobId": job_id, "status": "queued",
+            "mode": "refresh" if req.refresh else "create"}
+
+
+_SKILL_STAGE_PROGRESS = {"context": 0.10, "outline": 0.20, "days": 0.55,
+                         "sequence": 0.75, "playbooks": 0.85, "qa": 0.92}
+
+
+def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
+    """Build on a worker thread. A failure leaves the stored plan untouched."""
+    store.update_job(job_id, "running", result={"stage": "Reading the profile", "progress": 0.02})
+    row = store.get_agent(agent_id)
+    if not row:
+        store.update_job(job_id, "failed", error="agent not found")
+        return
+
+    def progress(stage: str) -> None:
+        fraction = _SKILL_STAGE_PROGRESS.get(stage.split()[0], 0.5)
+        store.update_job(job_id, "running", result={"stage": stage, "progress": fraction})
+
+    try:
+        campaign = skill_campaign.build(row, settings, progress=progress)
+    except skill_campaign.QAError as exc:
+        # Nothing is stored. The whole report goes in `result` so the UI and a curl can see
+        # which day failed and why, rather than a truncated sentence in `error`.
+        report = exc.report or {}
+        attempts = report.get("attempts") or []
+        last = attempts[-1] if attempts else {}
+        days_failing = last.get("failingDays") or []
+        stage = str(report.get("stage") or "")
+        if stage:
+            stage_keys = {"context": "contextAttempts", "outline": "outlineAttempts",
+                          "sequence": "sequenceAttempts", "playbooks": "playbookAttempts"}
+            stage_attempts = report.get(stage_keys.get(stage, "")) or []
+            detail = str((report.get("issues") or ["the response did not pass its checks"])[0])
+            error = (f"campaign could not complete {stage} after "
+                     f"{len(stage_attempts) or 1} attempt(s): {detail[:260]}. Nothing was saved.")
+        else:
+            error = (f"campaign failed QA after {len(attempts) or 1} attempt(s); "
+                     f"days {days_failing or 'n/a'} did not pass. Nothing was saved.")
+        store.update_job(job_id, "failed",
+                         result={"stage": "Quality gates", "report": report},
+                         error=error)
+        return
+    except Exception as exc:      # noqa: BLE001 - the job must record its own failure
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+        return
+
+    store.set_agent_skill_campaign(agent_id, campaign)
+    store.update_job(job_id, "done", result={
+        "stage": "Done",
+        "days": len(campaign.get("days") or []),
+        "passed": (campaign.get("qa") or {}).get("passed"),
+    })
+
+
+@app.get("/api/agents/{agent_id}/skill-campaign/export", response_class=HTMLResponse)
+def export_agent_skill_campaign(agent_id: str, download: bool = False):
+    """The seven-day plan as one self-contained page. Same headers as the 14-day export."""
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    campaign = row.get("skill_campaign")
+    if not isinstance(campaign, dict) or not campaign.get("days"):
+        raise HTTPException(status_code=404, detail="no skill campaign stored for this agent")
+    headers = {
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                   "base-uri 'none'; form-action 'none'; "
+                                   "sandbox allow-popups allow-popups-to-escape-sandbox",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
+    if download:
+        stamp = (campaign.get("campaign") or {}).get("startDate") or "campaign"
+        headers["Content-Disposition"] = \
+            f'attachment; filename="seven-day-campaign-{stamp}.html"'
+    return HTMLResponse(skill_campaign_export.render(campaign), headers=headers)
+
+
+# --------------------------------------------------------------------------- #
 # routes
 # --------------------------------------------------------------------------- #
 
@@ -1658,7 +1807,51 @@ def _run_marketing(job_id: str, agent_id: str) -> None:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "textModel": config.TEXT_MODEL, "imageModel": config.IMAGE_MODEL}
+    return {"ok": True, "textModel": config.TEXT_MODEL, "imageModel": config.IMAGE_MODEL,
+            "sandbox": config.SANDBOX}
+
+
+class SandboxCampaignRequest(BaseModel):
+    """Everything optional: the defaults are the four channels the sandbox was built for."""
+
+    channels: list[str] | None = None
+    objective: str | None = None
+    optIns: list[str] | None = None
+    startDate: str | None = None
+
+
+@app.post("/api/sandbox/skill-campaign")
+def sandbox_skill_campaign(body: SandboxCampaignRequest | None = None) -> dict:
+    """Build the seven-day skill campaign for the confirmed agent and write it to disk.
+
+    Sandbox only (`AMS_SANDBOX=1`). Synchronous: six model calls, two to four minutes.
+    The record leaves this process for the gateway, which is how every other route in
+    this service already works; the agent's email and phone are stripped first.
+    """
+    if not config.SANDBOX:
+        raise HTTPException(status_code=404,
+                            detail="Sandbox routes are off. Start the API with AMS_SANDBOX=1.")
+    row = store.current_agent()
+    if not row:
+        raise HTTPException(status_code=404, detail="Confirm an agent first")
+    body = body or SandboxCampaignRequest()
+    settings = {
+        "channels": body.channels or ["instagram", "facebook", "linkedin", "email"],
+        "objective": body.objective or "inquiries",
+        "optIns": body.optIns or [],
+    }
+    if body.startDate:
+        settings["startDate"] = body.startDate
+    try:
+        campaign = skill_campaign.build(row, settings)
+    except skill_campaign.QAError as exc:
+        # Nothing was written: the campaign failed a gate and the report says which.
+        raise HTTPException(status_code=502,
+                            detail={"message": "campaign failed QA", "report": exc.report}) from exc
+    except (gateway.GatewayError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:500]) from exc
+    paths = skill_campaign.save(campaign)
+    return {"campaign": campaign, "paths": paths, "model": skill_campaign.MODEL}
 
 
 @app.post("/api/lookup")

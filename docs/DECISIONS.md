@@ -173,3 +173,56 @@ onto v2 or the portfolio onto v3, either of which silently breaks the feature.
   has been exercised live.
 - The feature's cost per profile is split in two: up to 15 v2 calls for the
   portfolio, and billed Monid runs for presence.
+
+---
+
+## ADR-006 — the marketing skills are the planning engine, behind quality gates
+
+**Status:** accepted 2026-12-21. The production route and profile UI are live, the
+pipeline has been exercised against a stored agent, and the offline route/QA suite passes.
+
+**Context.** `docs/SKILLS-ORCHESTRATOR.md` established that 22 of the 53 skills in
+`coreyhaines31/marketingskills` apply to a licensed agent, and that the library is prompt
+knowledge rather than code. Two things followed: the skills have to be vendored so a stage
+can read them at generation time (`api/skills/`, pinned to commit `90606af`), and a stage
+has to be able to read only the part of a skill it needs (`api/skill_roster.py`).
+
+A first sandbox run produced a real seven-day campaign and three defects that no amount of
+skill text would have prevented: a garbled bed/bath line, one address carrying six of seven
+days, and the same offer on five. The lesson is the reason this ADR exists — a skill makes
+the first draft better, not correct. Correctness needs gates.
+
+**Decision.**
+
+1. **A roster, not a library.** `skill_roster.select()` seeds ten core skills and adds the
+   conditionals the record supports. It never loads all 53: a stage has ~6,000 characters
+   for skill text against a 40,000-character prompt ceiling.
+2. **Plan before writing.** A seven-slot outline fixes concept, format, objective, call to
+   action and the properties allowed, and it is validated *before* any copy exists. Variety
+   enforced after the fact is expensive; variety planned up front is free.
+3. **Deterministic gates, then the model.** Schema, fact checks against the agent record,
+   AI-tell lint, platform limits and distinctness run without a model; the vendored
+   copy-editing skill runs last, over all seven days in one pass. Only findings the
+   deterministic pass cannot make are left to the model.
+4. **Repair the day, not the campaign.** Findings are attributed to one day, and only that
+   day is regenerated, three attempts at most. A variety finding caused by one day breaking
+   its slot is attributed to that day, so a blameless day is never rewritten.
+5. **Nothing is stored until every gate passes.** `build()` raises `QAError` before `save()`.
+   The stored plan is therefore always one that passed, and a failed run leaves the previous
+   plan untouched.
+6. **Stored beside, not inside, the 14-day campaign.** `agents.skill_campaign` is a new
+   column. The two plans have different shapes, exports and revision rules; sharing a column
+   would force one to be read as the other.
+
+**Consequences.** A campaign now costs eight to twelve model calls instead of six, so the
+route is asynchronous like the 14-day plan and returns a job id. The QA report travels in
+the payload and is printed in the export, so a reader can see which day failed and why
+rather than trusting a "passed" flag. The facts in the copy are checked by string matching
+against the record, which is strict enough to catch an invented price and too literal to
+judge a qualitative claim — that is the copy-editing pass's job, and it is the one gate a
+gateway failure can skip (`reviewError` records it).
+
+**UI decision.** The profile presents the seven-day plan as the sole marketing deliverable,
+with a seven-tab day picker and one expanded day at a time. The older 14-day campaign remains
+stored and API-compatible for now, but is no longer rendered on the profile. Removing that
+legacy backend is a separate migration.

@@ -1,0 +1,20 @@
+{
+  "source": "https://github.com/coreyhaines31/marketingskills",
+  "commit": "90606af73c0848bc7d86e011a2e305c83961e0b3",
+  "release": "v2.14.64",
+  "fetched": "2026-12-21",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2025 Corey Haines",
+  "vendored": {
+    "product-marketing": ["SKILL.md"],
+    "social": ["SKILL.md", "references/platform-limits.md"],
+    "content-strategy": ["SKILL.md"],
+    "copywriting": ["SKILL.md"],
+    "copy-editing": ["SKILL.md"],
+    "emails": ["SKILL.md"],
+    "video": ["SKILL.md"],
+    "image": ["SKILL.md"]
+  },
+  "why": "Eight of the 53 skills carry the campaign's method. The rest assume a SaaS product (signup, pricing, paywalls, churn) or a B2B outbound motion and have no artifact for a licensed agent. docs/SKILLS-ORCHESTRATOR.md has the full roster and the exclusions.",
+  "update": "Re-fetch a skill's SKILL.md from the pinned commit. Do not edit the vendored copies; the sections the stages read are addressed by heading in api/skill_roster.py."
+}

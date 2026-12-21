@@ -16,6 +16,11 @@ DATA_DIR = Path(os.environ.get("AMS_DATA_DIR", REPO_ROOT / "data")).resolve()
 LISTINGS_DIR = DATA_DIR / "listings"
 DB_PATH = Path(os.environ.get("AMS_DB_PATH", DATA_DIR / "app.db"))
 
+# Sandbox routes exist to try the skill pipeline without touching the shipped campaign
+# flow. Off unless asked for: a route that writes a whole campaign on a POST is not
+# something the running app should expose by accident.
+SANDBOX = os.environ.get("AMS_SANDBOX", "").strip().lower() in {"1", "true", "yes", "on"}
+
 # Reuse the repo's existing .env lookup so credentials have one precedence rule.
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))

@@ -15,6 +15,11 @@ const API_ORIGIN =
     : "http://127.0.0.1:8000");
 
 const nextConfig: NextConfig = {
+  // The dev server binds localhost, but the app is routinely opened at
+  // 127.0.0.1:3000. Without this, Next treats that origin as foreign and blocks
+  // its dev resources -- the HMR handshake fails and the client never hydrates,
+  // so every panel shows its server-rendered initial state.
+  allowedDevOrigins: ["127.0.0.1"],
   turbopack: {
     rules: {
       "*.css": {

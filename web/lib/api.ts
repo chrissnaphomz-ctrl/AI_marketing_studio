@@ -15,6 +15,7 @@ import type {
   ProposalApply,
   RecentListing,
   Reel,
+  SkillCampaign,
 } from "./types";
 // In the browser, relative URLs hit the Next rewrites. On the server (server
 // components render in Node) fetch requires an absolute URL, so talk to the
@@ -329,10 +330,44 @@ export const api = {
   campaignExportUrl(agentId: string, download = false) {
     return `${campaignBase(agentId)}/export${download ? "?download=true" : ""}`;
   },
+
+  // --- seven-day skill plan (docs/SKILLS-ORCHESTRATOR.md, ADR-006) ----------
+
+  /** The stored plan, plus any generation running now so a reload can reattach. */
+  skillCampaign(agentId: string) {
+    return request<{
+      campaign: SkillCampaign | null;
+      jobId: string | null;
+      jobStatus: string | null;
+    }>(skillBase(agentId));
+  },
+
+  /**
+   * Either `{jobId, status}` to poll, or the cached `{campaign, cached:true}`.
+   * Six to twelve model calls behind the job: minutes, not seconds.
+   */
+  makeSkillCampaign(
+    agentId: string,
+    body: { refresh?: boolean; channels?: string[]; objective?: string; startDate?: string } = {},
+  ) {
+    return request<
+      | { jobId: string; status: string; mode?: string }
+      | { campaign: SkillCampaign; status: string; cached: true }
+    >(skillBase(agentId), { method: "POST", body: JSON.stringify(body) });
+  },
+
+  /** The plan as one self-contained HTML page. */
+  skillCampaignExportUrl(agentId: string, download = false) {
+    return `${skillBase(agentId)}/export${download ? "?download=true" : ""}`;
+  },
 };
 
 function campaignBase(agentId: string): string {
   return `/api/agents/${encodeURIComponent(agentId)}/campaign`;
+}
+
+function skillBase(agentId: string): string {
+  return `/api/agents/${encodeURIComponent(agentId)}/skill-campaign`;
 }
 
 export { ApiError };

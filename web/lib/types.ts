@@ -648,3 +648,151 @@ export type ProposalApply = {
   applied?: Array<{ path: string; value: unknown }>;
   skipped?: Array<{ path: string; reason: string }>;
 };
+
+// --------------------------------------------------------------------------- //
+// seven-day skill plan (docs/SKILLS-ORCHESTRATOR.md, ADR-006)
+// --------------------------------------------------------------------------- //
+
+export type SkillPlacement = {
+  channel: string;
+  time: string;
+  caption: string;
+  cta: string;
+};
+
+export type SkillScene = {
+  at: string;
+  spoken: string;
+  overlay: string;
+  visual: string;
+  videoPrompt: string;
+  negative?: string;
+};
+
+export type SkillCreative = {
+  reel?: {
+    hook: string;
+    runtimeSeconds?: number;
+    scenes: SkillScene[];
+    voiceover?: { tone?: string; pace?: string; notes?: string[] };
+    assembly?: string;
+  };
+  carousel?: {
+    cover: string;
+    slides: { n: number; headline: string; body: string; imagePrompt: string }[];
+    finalAction: string;
+  };
+  story?: {
+    frames: { n: number; text: string; sticker: string; visual: string; videoPrompt: string }[];
+  };
+  static?: { headline: string; body: string; imagePrompt: string; negative?: string };
+};
+
+export type SkillDay = {
+  day: number;
+  date: string;
+  weekday: string;
+  concept: string;
+  format: string;
+  objective: string;
+  topic: string;
+  rationale: string;
+  evidence: string[];
+  minutes: number;
+  creative: SkillCreative | null;
+  media: { id: string; kind: string; aspect: string; seconds?: number; prompt?: string; note?: string }[];
+  placements: SkillPlacement[];
+  followUp?: { publicReply?: string; privateReply?: string; question?: string };
+  checklist: string[];
+};
+
+export type SkillSlot = {
+  day: number;
+  concept: string;
+  format: string;
+  objective: string;
+  cta: string;
+  properties?: string[];
+};
+
+export type SkillSequence = {
+  name: string;
+  trigger: string;
+  goal: string;
+  timing?: string;
+  exit?: string;
+  length?: number;
+  emails: {
+    n: number;
+    purpose?: string;
+    send?: string;
+    subject: string;
+    preview: string;
+    body: string;
+    cta?: string;
+  }[];
+  metrics?: string[];
+};
+
+export type SkillCampaign = {
+  schemaVersion: string;
+  campaign: {
+    id: string;
+    agentId: string;
+    agentName: string;
+    brokerage: string;
+    generatedAt: string;
+    objective: string;
+    area: string;
+    startDate: string;
+    endDate: string;
+    timeZone: string;
+    postingDays: number;
+    restDays: { date: string; reason: string }[];
+    channels: string[];
+    totalMinutes: number;
+  };
+  roster: {
+    roster: { skill: string; stage: string; reason: string }[];
+    skipped: { skill: string; reason: string }[];
+  };
+  context: {
+    audience: string;
+    positioning: string;
+    voice: string[];
+    proofPoints: string[];
+    bannedClaims: string[];
+    offer?: { name?: string; deliverable?: string };
+  };
+  outline: SkillSlot[];
+  sequences: SkillSequence[];
+  days: SkillDay[];
+  playbooks: {
+    playbooks: {
+      channel: string;
+      account: string;
+      cadence: string;
+      formats: string[];
+      rules: string[];
+      limits?: { captionChars?: number; hashtags?: number; hookVisibleChars?: number };
+      firstWeek: string[];
+      avoid: string[];
+    }[];
+    weeklyRoutine?: string[];
+  };
+  qa: {
+    passed: boolean;
+    attempts: { attempt: number; failingDays: number[]; issues?: Record<string, { path: string; message: string }[]> }[];
+    stage?: "context" | "outline" | "sequence" | "playbooks";
+    issues?: string[];
+    contextAttempts?: { attempt: number; issues: string[] }[];
+    outlineAttempts?: { attempt: number; issues: string[] }[];
+    sequenceAttempts?: { attempt: number; issues: string[] }[];
+    playbookAttempts?: { attempt: number; issues: string[] }[];
+    regenerated?: number[];
+    validatedAfterFinalRepair?: boolean;
+    reviewedBy?: string;
+    reviewError?: string;
+    model?: string;
+  };
+};

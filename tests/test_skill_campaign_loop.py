@@ -1,0 +1,256 @@
+"""The regeneration loop, proved without the gateway.
+
+`skill_campaign._ask` is replaced by a fake that answers like the model, so the test can
+assert what the loop does: which day gets regenerated, how many attempts it takes, and that
+nothing is saved when a day never passes.
+"""
+
+import json
+import re
+import unittest
+
+sc = None  # imported in setUpModule: importing api.config at discovery time would bind
+           # the real DATA_DIR before the export tests set their temporary one.
+
+WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"]
+FORMATS = ["reel", "carousel", "static", "story", "reel", "carousel", "static"]
+OBJECTIVES = ["visibility", "recognition", "inquiries", "visibility", "recognition", "inquiries", "inquiries"]
+
+
+def agent_row():
+    return {
+        "id": "abc123",
+        "name": "Test Agent",
+        "brokerage": "Test Realty",
+        "city": "Long Beach",
+        "state": "CA",
+        "zip": "90815",
+        "boards": ["CRMLS"],
+        "listing_side_count": 60,
+        "buyer_side_count": 44,
+        "mls": {"matchedKey": "email", "counts": {"seller": 24, "buyer": 25},
+                "stats": {"medianSoldPrice": 855000, "priceRange": [680000, 1988000]},
+                "recentClosings": [
+                    {"address": "2120 Clark", "zip": "90815", "soldPrice": 895000,
+                     "beds": 2, "baths": 2, "sqft": 954},
+                    {"address": "4703 N Bellflower Blvd", "zip": "90808", "soldPrice": 905000,
+                     "beds": 3, "baths": 2, "sqft": 1092},
+                ]},
+        "social": {"instagramHandle": "test", "instagramPosts30d": 3},
+        "dossier": {"answer": ""},
+    }
+
+
+def context_payload():
+    return {
+        "audience": "sellers in 90815",
+        "positioning": "the agent with two Long Beach closings a mile apart",
+        "voice": ["lead with the number", "one idea per post", "name the limit"],
+        "proofPoints": ["24 seller sides", "25 buyer sides", "median $855,000"],
+        "bannedClaims": ["no ranking", "no testimonial", "no guarantee"],
+        "pillars": [{"name": "ZIP by ZIP", "why": "closings cluster"},
+                    {"name": "seller file", "why": "24 seller sides"},
+                    {"name": "buyer entry", "why": "25 buyer sides"}],
+        "offer": {"name": "The comp sheet", "deliverable": "one page, three sales", "why": "no cost"},
+    }
+
+
+def outline_payload():
+    return {"slots": [
+        {"day": n + 1, "concept": f"concept {WORDS[n]}", "format": FORMATS[n],
+         "objective": OBJECTIVES[n], "cta": f"ask {WORDS[n]}", "properties": [], "why": "different"}
+        for n in range(7)
+    ]}
+
+
+def day_payload(number, iso, weekday, concept, fmt, objective, cta):
+    creative = {}
+    if fmt == "reel":
+        creative["reel"] = {
+            "hook": f"hook {WORDS[number - 1]}", "runtimeSeconds": 20,
+            "scenes": [{"at": f"0-{4 + index}s", "spoken": f"line {WORDS[number - 1]} {index}",
+                        "overlay": "x", "visual": "v", "videoPrompt": "p", "negative": "n"}
+                       for index in range(2)],
+            "voiceover": {"tone": "t", "pace": "p", "notes": ["n"]},
+            "assembly": "a",
+        }
+    elif fmt == "carousel":
+        creative["carousel"] = {
+            "cover": f"cover {WORDS[number - 1]}",
+            "slides": [{"n": 1, "headline": "h", "body": "b", "imagePrompt": "i"},
+                       {"n": 2, "headline": "h2", "body": "b2", "imagePrompt": "i2"}],
+            "finalAction": "f",
+        }
+    elif fmt == "static":
+        creative["static"] = {"headline": f"headline {WORDS[number - 1]}", "body": "b",
+                              "imagePrompt": "i", "negative": "n"}
+    elif fmt == "story":
+        creative["story"] = {"frames": [{"n": 1, "text": f"text {WORDS[number - 1]}",
+                                         "sticker": "s", "visual": "v", "videoPrompt": "p"}]}
+    return {
+        "day": number, "date": iso, "weekday": weekday, "concept": concept,
+        "format": fmt, "objective": objective, "topic": f"{concept} topic",
+        "rationale": "grounded in the record", "evidence": ["2120 Clark"],
+        "minutes": 25, "creative": creative,
+        "media": [{"id": f"d{number}-m1", "kind": "image", "aspect": "9:16", "prompt": "p"}],
+        "placements": [{"channel": "instagram", "time": "10:00",
+                        "caption": f"caption {WORDS[number - 1]}", "cta": cta}],
+        "followUp": {"publicReply": "r", "privateReply": "p", "question": "q"},
+        "checklist": ["one", "two"],
+    }
+
+
+BRIEF = re.compile(
+    r"day (\d+): (\d{4}-\d{2}-\d{2}) \((\w+)\)\n\s+concept: (.*)\n\s+format: (\w+)\n"
+    r"\s+objective: (\w+)\n\s+call to action: (.*)\n")
+
+
+def setUpModule():
+    global sc
+    from api import skill_campaign
+    sc = skill_campaign
+
+
+class FakeModel:
+    """Answers each stage; `bad_days` lists the days that come back wrong, by attempt."""
+
+    def __init__(self, bad_first_attempt=(2,), always_bad=False, fail_once=()):
+        self.bad_first_attempt = set(bad_first_attempt)
+        self.always_bad = always_bad
+        self.fail_once = set(fail_once)
+        self.calls = []
+
+    def __call__(self, stage, system, user, max_tokens=None):
+        self.calls.append(stage)
+        if stage in self.fail_once and self.calls.count(stage) == 1:
+            raise ValueError(f"{stage}: the model returned invalid JSON")
+        if stage == "context":
+            return context_payload()
+        if stage == "outline":
+            return outline_payload()
+        if stage.startswith("days"):
+            days = []
+            for number, iso, weekday, concept, fmt, objective, cta in BRIEF.findall(user):
+                number = int(number)
+                broken = self.always_bad or (number in self.bad_first_attempt
+                                             and not user.count("MUST FIX"))
+                if broken:
+                    days.append(day_payload(number, iso, weekday, concept, "reel", objective, cta))
+                else:
+                    days.append(day_payload(number, iso, weekday, concept, fmt, objective, cta))
+            return {"days": days}
+        if stage == "sequence":
+            return {"name": "n", "goal": "g", "timing": "t", "exit": "e", "length": 3,
+                    "emails": [{"n": i + 1, "subject": f"s{i}", "preview": "p", "cta": "c",
+                                "body": "b unsubscribe"} for i in range(3)],
+                    "metrics": ["m"]}
+        if stage == "playbooks":
+            return {"playbooks": [
+                {"channel": channel, "account": "a", "cadence": "c", "formats": ["reel"],
+                 "rules": ["r"], "limits": {"captionChars": 2200, "hashtags": 4,
+                                            "hookVisibleChars": 125},
+                 "firstWeek": ["w"], "avoid": ["a"]}
+                for channel in ("instagram", "facebook", "linkedin", "email")],
+                "weeklyRoutine": ["r"]}
+        if stage == "copy-review":
+            return {"days": []}
+        raise AssertionError(f"unexpected stage {stage}")
+
+
+class LoopTests(unittest.TestCase):
+    def setUp(self):
+        self._real_ask = sc._ask
+        self._real_dir = sc.OUT_DIR
+
+    def tearDown(self):
+        sc._ask = self._real_ask
+        sc.OUT_DIR = self._real_dir
+
+    def test_a_clean_run_passes_on_the_first_attempt(self):
+        model = FakeModel(bad_first_attempt=())
+        sc._ask = model
+        campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
+        self.assertTrue(campaign["qa"]["passed"])
+        self.assertEqual(len(campaign["qa"]["attempts"]), 1)
+        self.assertEqual(len(campaign["days"]), 7)
+        self.assertEqual([d["format"] for d in campaign["days"]],
+                         ["reel", "carousel", "static", "story", "reel", "carousel", "static"])
+
+    def test_one_bad_day_is_regenerated_alone_and_the_rest_are_kept(self):
+        model = FakeModel()
+        sc._ask = model
+        campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
+        attempts = campaign["qa"]["attempts"]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0]["failingDays"], [2])
+        self.assertEqual(campaign["qa"]["regenerated"], [2])
+        self.assertEqual(campaign["days"][1]["format"], "carousel")
+        self.assertEqual(model.calls.count("copy-review"), 1)
+        # Three initial batches plus one repair call for the single bad day.
+        self.assertEqual(sum(1 for stage in model.calls if stage.startswith("days")), 4)
+
+    def test_channel_case_is_normalized_before_qa(self):
+        rows = [day_payload(1, "2026-12-22", "Tuesday", "concept alpha",
+                            "reel", "visibility", "ask alpha")]
+        rows[0]["placements"][0]["channel"] = "Instagram"
+        sc._normalize_day_channels(rows, ["instagram"])
+        self.assertEqual(rows[0]["placements"][0]["channel"], "instagram")
+
+    def test_invalid_json_is_retried_at_each_non_day_stage(self):
+        for stage in ("context", "outline", "sequence", "playbooks"):
+            with self.subTest(stage=stage):
+                model = FakeModel(bad_first_attempt=(), fail_once=(stage,))
+                sc._ask = model
+                campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
+                self.assertTrue(campaign["qa"]["passed"])
+                self.assertEqual(model.calls.count(stage), 2)
+
+    def test_invalid_json_in_a_day_batch_is_retried_before_splitting(self):
+        model = FakeModel(bad_first_attempt=(), fail_once=("days 1-3",))
+        sc._ask = model
+        campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
+        self.assertTrue(campaign["qa"]["passed"])
+        self.assertEqual(model.calls.count("days 1-3"), 2)
+        self.assertEqual(sum(1 for stage in model.calls if stage.startswith("days")), 4)
+
+    def test_a_day_that_never_passes_stops_after_three_attempts_and_writes_nothing(self):
+        model = FakeModel(bad_first_attempt=set(), always_bad=True)
+        sc._ask = model
+        with self.assertRaises(sc.QAError) as caught:
+            sc.build(agent_row(), {"startDate": "2026-12-22"})
+        report = caught.exception.report
+        self.assertFalse(report["passed"])
+        self.assertEqual(len(report["attempts"]), sc.MAX_RETRIES)
+        # Three initial batches, then six repairs per attempt: day 5 is the one day whose
+        # fake output (a reel) happens to match its outline slot, so it is never regenerated.
+        self.assertEqual(sum(1 for stage in model.calls if stage.startswith("days")),
+                         3 + 3 * 6)
+
+    def test_the_campaign_is_only_saved_after_the_gates_pass(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            sc.OUT_DIR = Path(tmp)
+            sc._ask = FakeModel()
+            campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
+            self.assertEqual(list(Path(tmp).iterdir()), [])   # build never writes
+            paths = sc.save(campaign)
+            self.assertTrue(Path(paths["campaign"]).exists())
+            self.assertTrue(Path(paths["roadmap"]).exists())
+            saved = json.loads(Path(paths["campaign"]).read_text())
+            self.assertTrue(saved["qa"]["passed"])
+
+
+class ReplyParsingTests(unittest.TestCase):
+    def test_common_model_json_defects_are_repaired_locally(self):
+        reply = """```json
+        {"summary": "Katie\\'s plan\nready", "items": [1, 2,],}
+        ```"""
+        self.assertEqual(
+            sc._parse_reply(reply, "plan"),
+            {"summary": "Katie's plan\nready", "items": [1, 2]},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -41,6 +41,43 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // A profile can be replaced in another tab (or while the API restarts with a
+  // different data directory). Without this check, this mounted page keeps the
+  // old agent id forever: the profile cards still look valid, but every child
+  // route correctly answers 404 "agent not found". Reconcile on mount and when
+  // the user returns to the tab; a failed check leaves the visible profile alone.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function syncCurrentAgent() {
+      try {
+        const { agent } = await api.currentAgent();
+        if (cancelled) return;
+        setPhase((current) => {
+          if (current.step !== "profile") return current;
+          if (!agent) return { step: "search" };
+          if (agent.id === current.agent.id) return current;
+          return { step: "profile", agent };
+        });
+      } catch {
+        // The existing profile is more useful than replacing it with an outage.
+      }
+    }
+
+    function syncWhenVisible() {
+      if (document.visibilityState === "visible") void syncCurrentAgent();
+    }
+
+    void syncCurrentAgent();
+    window.addEventListener("focus", syncCurrentAgent);
+    document.addEventListener("visibilitychange", syncWhenVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", syncCurrentAgent);
+      document.removeEventListener("visibilitychange", syncWhenVisible);
+    };
+  }, []);
+
   async function search(event: React.FormEvent) {
     event.preventDefault();
     if (!name.trim() || busy) return;
@@ -350,10 +387,6 @@ function ProfileView({
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Bumped by the "Open campaign" shortcut. AgentMarketing watches it, so one
-  // control can open the workspace and move focus there from the page top.
-  const [campaignSignal, setCampaignSignal] = useState(0);
-
   // The dossier is its own job and its own poll: it costs nothing to run, so it
   // runs on demand and can be rebuilt without re-buying the presence scrape.
   const [dossierRunning, setDossierRunning] = useState(false);
@@ -593,38 +626,6 @@ function ProfileView({
         </div>
       </Panel>
 
-      {/* The campaign is what the agent opens this page for, so it gets the one
-          filled action and sits directly under the name rather than after the
-          research. Gated on the same condition as the workspace itself: before
-          anything is pulled there is no campaign to open, and a shortcut that
-          scrolls to nothing is worse than no shortcut. */}
-      {(agent.dossier || p || s) && (
-        <div className="panel flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
-          <div className="min-w-0">
-            <p className="text-[13px] font-medium">Your 14-day campaign</p>
-            <p className="mt-0.5 text-[11.5px] leading-snug text-muted">
-              Today’s task, the exact words, a real five-second preview and a place to record
-              what happened.
-            </p>
-          </div>
-          <button
-            type="button"
-            data-campaign-shortcut
-            onClick={() => {
-              setCampaignSignal((value) => value + 1);
-              window.setTimeout(() => {
-                document
-                  .getElementById("campaign-workspace")
-                  ?.scrollIntoView({ block: "start", behavior: "smooth" });
-              }, 40);
-            }}
-            className="btn btn-primary h-10 shrink-0 px-4 text-[12.5px]"
-          >
-            Open campaign
-          </button>
-        </div>
-      )}
-
       {partial.length > 0 && (
         <Alert tone="warn" role="status">
           {partial.map((line) => (
@@ -723,9 +724,7 @@ function ProfileView({
         </div>
       )}
 
-      {agent.dossier || p || s ? (
-        <AgentMarketing key={agent.id} agent={agent} openSignal={campaignSignal} />
-      ) : null}
+      {agent.dossier || p || s ? <AgentMarketing key={agent.id} agent={agent} /> : null}
 
       {/* Provenance -------------------------------------------------------- */}
       {!never && (

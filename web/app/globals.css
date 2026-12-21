@@ -5,6 +5,7 @@
   --foreground: #f2f2f5;
   --card: #101014;
   --card-2: #16161b;
+  --surface: #101014;
   --border: #26262d;
   --muted: #8d8d99;
   --accent: #6d5cff;
@@ -12,6 +13,7 @@
   --good: #34d399;
   --warn: #fbbf24;
   --bad: #f87171;
+  --header-h: 56px;
 }
 
 @theme inline {
@@ -19,6 +21,7 @@
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card2: var(--card-2);
+  --color-surface: var(--surface);
   --color-line: var(--border);
   --color-muted: var(--muted);
   --color-accent: var(--accent);
@@ -28,6 +31,16 @@
   --color-bad: var(--bad);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+}
+
+@theme {
+  --text-eyebrow: 0.6875rem;
+  --text-eyebrow--line-height: 1.45;
+  --text-meta: 0.8125rem;
+  --text-meta--line-height: 1.55;
+
+  --radius-control: 0.625rem;
+  --radius-panel: 0.875rem;
 }
 
 html,

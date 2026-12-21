@@ -126,6 +126,10 @@ MIGRATIONS: list[tuple[str, str]] = [
     # The 14-day campaign is additive: `marketing` keeps the legacy website and
     # strategy payload, so an existing profile still renders its documents.
     ("agents", "campaign TEXT"),
+    # The skill-planned seven-day campaign. Stored beside `campaign` rather than in
+    # it: the two have different shapes, different exports and different revision
+    # rules, and a shared column would force one to be read as the other.
+    ("agents", "skill_campaign TEXT"),
 ]
 
 
@@ -453,7 +457,8 @@ def _agent_row(rows: list[dict]) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    for key in ("mls_codes", "boards", "mls", "social", "dossier", "marketing", "campaign"):
+    for key in ("mls_codes", "boards", "mls", "social", "dossier", "marketing", "campaign",
+                "skill_campaign"):
         if row.get(key):
             try:
                 row[key] = json.loads(row[key])
@@ -603,6 +608,13 @@ def update_agent_campaign(agent_id: str, mutate, *, touch: bool = True) -> dict 
         conn.execute("UPDATE agents SET campaign = ?, updated_at = ? WHERE id = ?",
                      (json.dumps(campaign), now, agent_id))
         return campaign
+
+
+def set_agent_skill_campaign(agent_id: str, payload: dict) -> None:
+    """Store the skill-planned campaign. Written only after its QA gates pass."""
+    with _lock, _connect() as conn:
+        conn.execute("UPDATE agents SET skill_campaign = ?, updated_at = ? WHERE id = ?",
+                     (json.dumps(payload), time.time(), agent_id))
 
 
 def set_agent_dossier(agent_id: str, payload: dict | None, error: str | None) -> None:
