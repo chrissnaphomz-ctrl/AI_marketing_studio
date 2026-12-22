@@ -87,6 +87,27 @@ class FactTests(unittest.TestCase):
         self.assertFalse(any("paired" in issue.message
                              for issue in qa.check_facts(comparison, agent(), "day-1")))
 
+    def test_an_unpriced_figure_is_not_a_house_number(self):
+        # A rebuild failed on "house number 000": the digits came out of 603,000
+        # written without a dollar sign.
+        copy = day(placements=[{"channel": "instagram", "time": "10:00",
+                                "caption": "603,000 Ontario, 1,325,000 Anaheim Hills.", "cta": "ask"}])
+        self.assertFalse(any("house number" in issue.message
+                             for issue in qa.check_facts(copy, agent(), "day-1")))
+
+    def test_a_year_before_a_name_is_not_a_house_number(self):
+        copy = day(placements=[{"channel": "instagram", "time": "10:00",
+                                "caption": "The June 2025 Ridgebriar closing sold last year.",
+                                "cta": "ask"}])
+        self.assertFalse(any("house number" in issue.message
+                             for issue in qa.check_facts(copy, agent(), "day-1")))
+
+    def test_a_real_invented_house_number_still_fails(self):
+        copy = day(placements=[{"channel": "instagram", "time": "10:00",
+                                "caption": "2874 Bottas closed in June 2025.", "cta": "ask"}])
+        self.assertTrue(any("house number 2874" in issue.message
+                            for issue in qa.check_facts(copy, agent(), "day-1")))
+
 
 class DistinctnessTests(unittest.TestCase):
     def test_three_of_the_same_format_fails_on_the_third(self):

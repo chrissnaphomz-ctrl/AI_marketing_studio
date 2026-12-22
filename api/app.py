@@ -6,26 +6,29 @@ Run from the repo root:
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import importlib
 import json
 import io
+import re
 import threading
 import time
 import traceback
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import (agent, campaign_model, config, dossier, gateway, marketing, mls, skill_campaign,
-               skill_campaign_export, social, store, video)
+               skill_campaign_export, skill_campaign_kit, social, store, video)
 
 app = FastAPI(title="AI Marketing Studio API", version="0.1.0")
 app.add_middleware(
@@ -1603,6 +1606,12 @@ class SkillCampaignRequest(BaseModel):
     startDate: str | None = None
 
 
+class SkillCampaignImageRequest(BaseModel):
+    pieceId: str | None = Field(None, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    refresh: bool = False
+    quality: str = Field("medium", pattern="^(low|medium|high)$")
+
+
 def _skill_settings(body: SkillCampaignRequest | None) -> dict:
     body = body or SkillCampaignRequest()
     settings = {
@@ -1622,9 +1631,15 @@ def get_agent_skill_campaign(agent_id: str) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="agent not found")
     running = store.running_agent_job(agent_id, "skill_campaign")
+    image_job = store.running_agent_job(agent_id, "skill_campaign_image")
+    image_request = image_job.get("request") if image_job else {}
     return {"campaign": row.get("skill_campaign"),
             "jobId": running["id"] if running else None,
-            "jobStatus": running["status"] if running else None}
+            "jobStatus": running["status"] if running else None,
+            "imageJobId": image_job["id"] if image_job else None,
+            "imageJobStatus": image_job["status"] if image_job else None,
+            "imageDay": image_request.get("day") if image_job else None,
+            "imagePieceId": image_request.get("pieceId") if image_job else None}
 
 
 @app.post("/api/agents/{agent_id}/skill-campaign")
@@ -1665,21 +1680,171 @@ def start_agent_skill_campaign(agent_id: str, req: SkillCampaignRequest) -> dict
 _SKILL_STAGE_PROGRESS = {"context": 0.10, "outline": 0.20, "days": 0.55,
                          "sequence": 0.75, "playbooks": 0.85, "qa": 0.92}
 
+# One SSE connection covers at most this long, then closes and lets the client reconnect.
+# `uvicorn --reload` waits for open connections before restarting, so an unbounded stream
+# would hang every restart made while the plan page is open.
+STREAM_SECONDS = 30.0
+
+
+@app.get("/api/agents/{agent_id}/skill-campaign/stream")
+def stream_skill_campaign(agent_id: str, jobId: str) -> StreamingResponse:
+    """Live events for one campaign run, so the week appears as it is written.
+
+    The worker keeps its progress in the job row; this endpoint reads that row and
+    forwards only what changed, which keeps the worker free of per-client state and
+    means a reloaded page replays everything produced so far. Events:
+
+    - `stage`   `{stage, progress}` — the current step, including artwork counts
+    - `context` `{context}`         — the positioning the days are written against
+    - `outline` `{slots}`           — every day's concept, before any copy exists
+    - `day`     `{day}`             — one finished day; `repaired: true` after QA
+    - `saved`   `{days}`            — the plan passed its gates and is stored; artwork
+                                      keeps generating and the stored plan refreshes
+    - `done`    `{days, media}`     — the run finished (artwork included)
+    - `failed`  `{error, report}`   — nothing was saved
+    - `end`     `{reason}`          — this connection reached `STREAM_SECONDS`; the client
+                                      reconnects and the route replays whatever it missed
+
+    Everything before `saved` is a draft and is labelled as one in the UI.
+    """
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    job = store.get_job(jobId)
+    request = (job or {}).get("request") or {}
+    if not job or job.get("kind") != "skill_campaign" or \
+            request.get("agentId") != agent_id:
+        raise HTTPException(status_code=404, detail="job not found")
+
+    def frame(event: str, data: dict) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    def saved_day_count() -> int:
+        current = store.get_agent(agent_id) or {}
+        campaign = current.get("skill_campaign") or {}
+        return len(campaign.get("days") or []) if isinstance(campaign, dict) else 0
+
+    async def stream():
+        seen_days: set[int] = set()
+        seen_context = seen_outline = seen_saved = False
+        last_stage = None
+        last_ping = time.time()
+        started = time.time()
+        while True:
+            current = store.get_job(jobId)
+            if current is None:
+                yield frame("failed", {"error": "the job could not be found"})
+                return
+            result = current.get("result") or {}
+            stage = result.get("stage")
+            if stage and stage != last_stage:
+                last_stage = stage
+                yield frame("stage", {"stage": stage, "progress": result.get("progress")})
+            if result.get("context") and not seen_context:
+                seen_context = True
+                yield frame("context", {"context": result["context"]})
+            if result.get("outline") and not seen_outline:
+                seen_outline = True
+                yield frame("outline", {"slots": result["outline"]})
+            for day in result.get("draftDays") or []:
+                number = day.get("day") if isinstance(day, dict) else None
+                if isinstance(number, int) and number not in seen_days:
+                    seen_days.add(number)
+                    yield frame("day", {"day": day,
+                                        "repaired": bool(day.get("repaired"))})
+            if result.get("saved") and not seen_saved:
+                seen_saved = True
+                yield frame("saved", {"days": saved_day_count()})
+            status = current.get("status")
+            if status == "done":
+                yield frame("done", {"days": result.get("days"),
+                                     "media": result.get("media"),
+                                     "passed": result.get("passed")})
+                return
+            if status == "failed":
+                yield frame("failed", {"error": current.get("error"),
+                                       "report": result.get("report")})
+                return
+            if time.time() - started > STREAM_SECONDS:
+                # A run outlives this connection. Ending it keeps a dev server's
+                # graceful shutdown (and any proxy) from waiting on a quiet socket;
+                # EventSource reconnects and the route replays what it missed.
+                yield frame("end", {"reason": "reconnect"})
+                return
+            if time.time() - last_ping > 10:
+                last_ping = time.time()
+                yield ": ping\n\n"
+            await asyncio.sleep(0.7)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform",
+                                      "X-Accel-Buffering": "no",
+                                      "Connection": "keep-alive"})
+
 
 def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
-    """Build on a worker thread. A failure leaves the stored plan untouched."""
-    store.update_job(job_id, "running", result={"stage": "Reading the profile", "progress": 0.02})
+    """Build on a worker thread. A failure leaves the stored plan untouched.
+
+    Every finished piece is copied into the job row as it arrives — context, the
+    outline, each day — so the streaming route can show the week being written and a
+    reloaded page picks up from the same place. The stored campaign is still written
+    once, after the gates pass.
+    """
+    draft: dict[str, Any] = {"context": None, "outline": [], "days": {}}
+    state = {"stage": "Reading the profile", "progress": 0.02, "saved": False}
+    lock = threading.Lock()
+
+    def publish(**changes: Any) -> None:
+        with lock:
+            state.update(changes)
+            result: dict[str, Any] = {"stage": state["stage"],
+                                      "progress": state["progress"]}
+            if state["saved"]:
+                result["saved"] = True
+            else:
+                if draft["context"]:
+                    result["context"] = draft["context"]
+                if draft["outline"]:
+                    result["outline"] = draft["outline"]
+                if draft["days"]:
+                    result["draftDays"] = [draft["days"][n] for n in sorted(draft["days"])]
+            store.update_job(job_id, "running", result=result)
+
+    def progress(stage: str) -> None:
+        parts = stage.split()
+        fraction = _SKILL_STAGE_PROGRESS.get(parts[0], 0.5)
+        # "days 3 of 7" — interpolate inside the days band so the bar moves per day.
+        if parts[0] == "days" and len(parts) >= 4 and parts[1].isdigit() and parts[3].isdigit():
+            total = int(parts[3])
+            if total:
+                fraction = 0.25 + 0.35 * (min(int(parts[1]), total) / total)
+        publish(stage=stage, progress=round(fraction, 3))
+
+    def on_event(event: dict) -> None:
+        kind = event.get("type")
+        if kind == "context":
+            draft["context"] = event.get("context")
+            publish()
+        elif kind == "outline":
+            draft["outline"] = event.get("slots") or []
+            publish()
+        elif kind == "day":
+            day = event.get("day") or {}
+            number = day.get("day")
+            if isinstance(number, int) and number > 0:
+                if event.get("repaired"):
+                    day = {**day, "repaired": True}
+                draft["days"][number] = day
+                publish()
+
+    publish()
     row = store.get_agent(agent_id)
     if not row:
         store.update_job(job_id, "failed", error="agent not found")
         return
 
-    def progress(stage: str) -> None:
-        fraction = _SKILL_STAGE_PROGRESS.get(stage.split()[0], 0.5)
-        store.update_job(job_id, "running", result={"stage": stage, "progress": fraction})
-
     try:
-        campaign = skill_campaign.build(row, settings, progress=progress)
+        campaign = skill_campaign.build(row, settings, progress=progress, on_event=on_event)
     except skill_campaign.QAError as exc:
         # Nothing is stored. The whole report goes in `result` so the UI and a curl can see
         # which day failed and why, rather than a truncated sentence in `error`.
@@ -1707,23 +1872,479 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
         store.update_job(job_id, "failed", error=str(exc)[:500])
         return
 
+    pieces_total = sum(len(_skill_image_piece_ids(day))
+                       for day in campaign.get("days") or [] if isinstance(day, dict))
+    campaign["mediaGeneration"] = {
+        "status": "generating" if pieces_total else "ready",
+        "automatic": True,
+        "attempted": pieces_total,
+        "generated": 0,
+        "failures": [],
+        "model": config.IMAGE_MODEL,
+        "startedAt": time.time(),
+        "completedAt": None,
+    }
+    # The QA-approved plan is durable before long-running image calls begin. A
+    # gateway failure can leave missing artwork, but never discard good copy.
     store.set_agent_skill_campaign(agent_id, campaign)
+    # From here on the plan is real: drop the draft and announce it, so the reader
+    # sees day copy while the artwork is still being generated.
+    with lock:
+        draft["context"] = None
+        draft["outline"] = []
+        draft["days"].clear()
+    publish(saved=True, stage="Saved the plan", progress=0.9)
+    media = _generate_default_skill_media(job_id, agent_id, campaign)
     store.update_job(job_id, "done", result={
         "stage": "Done",
         "days": len(campaign.get("days") or []),
         "passed": (campaign.get("qa") or {}).get("passed"),
+        "media": media,
+        "saved": True,
     })
 
 
-@app.get("/api/agents/{agent_id}/skill-campaign/export", response_class=HTMLResponse)
-def export_agent_skill_campaign(agent_id: str, download: bool = False):
-    """The seven-day plan as one self-contained page. Same headers as the 14-day export."""
+def _skill_image_piece(day: dict, requested: str | None) -> dict:
+    """Resolve one stored creative piece into a safe image-generation request."""
+    fmt = str(day.get("format") or "").lower()
+    creative = day.get("creative") if isinstance(day.get("creative"), dict) else {}
+    if fmt == "reel" or creative.get("reel"):
+        raise ValueError("reels use the video storyboard and are not generated with the image model")
+
+    if fmt == "carousel" or creative.get("carousel"):
+        slides = (creative.get("carousel") or {}).get("slides") or []
+        if not slides:
+            raise ValueError("this carousel has no slides to generate")
+        wanted = requested or f"slide-{slides[0].get('n') or 1}"
+        for index, slide in enumerate(slides, 1):
+            piece_id = f"slide-{slide.get('n') or index}"
+            if piece_id == wanted:
+                return {"pieceId": piece_id, "label": f"Slide {slide.get('n') or index}",
+                        "headline": slide.get("headline") or "",
+                        "copy": slide.get("body") or "",
+                        "prompt": slide.get("imagePrompt") or day.get("topic") or day.get("concept"),
+                        "negative": "", "size": "1024x1536", "aspect": "4:5"}
+        raise ValueError("carousel slide not found")
+
+    if fmt == "story" or creative.get("story"):
+        frames = (creative.get("story") or {}).get("frames") or []
+        if not frames:
+            raise ValueError("this story has no frames to generate")
+        wanted = requested or f"frame-{frames[0].get('n') or 1}"
+        for index, frame in enumerate(frames, 1):
+            piece_id = f"frame-{frame.get('n') or index}"
+            if piece_id == wanted:
+                return {"pieceId": piece_id, "label": f"Story {frame.get('n') or index}",
+                        "headline": frame.get("text") or "",
+                        "copy": "" if str(frame.get("sticker") or "none").lower() == "none"
+                        else str(frame.get("sticker") or ""),
+                        "prompt": frame.get("videoPrompt") or frame.get("visual") or day.get("topic"),
+                        "negative": "", "size": "1024x1536", "aspect": "9:16"}
+        raise ValueError("story frame not found")
+
+    if fmt == "static" or creative.get("static"):
+        if requested not in (None, "static"):
+            raise ValueError("static creative piece not found")
+        static = creative.get("static") or {}
+        return {"pieceId": "static", "label": "Static creative",
+                "headline": static.get("headline") or "",
+                "copy": static.get("body") or "",
+                "prompt": static.get("imagePrompt") or day.get("topic") or day.get("concept"),
+                "negative": static.get("negative") or "", "size": "1024x1024",
+                "aspect": "1:1"}
+
+    piece_id = "email" if fmt == "email" else "post"
+    if requested not in (None, piece_id):
+        raise ValueError(f"{fmt or 'text'} creative piece not found")
+    media = next((item for item in day.get("media") or []
+                  if isinstance(item, dict) and (item.get("prompt") or item.get("note"))), {})
+    text = creative.get("text") if isinstance(creative.get("text"), dict) else {}
+    return {"pieceId": piece_id,
+            "label": "Email header" if fmt == "email" else "Post visual",
+            "headline": text.get("headline") or day.get("topic") or day.get("concept") or "",
+            "copy": text.get("body") or "",
+            "prompt": media.get("prompt") or media.get("note") or day.get("topic") or day.get("concept"),
+            "negative": "", "size": "1536x1024" if fmt == "email" else "1024x1024",
+            "aspect": "3:2" if fmt == "email" else "1:1"}
+
+
+def _skill_image_piece_ids(day: dict) -> list[str]:
+    """Every reviewable non-reel output the default build should create."""
+    fmt = str(day.get("format") or "").lower()
+    creative = day.get("creative") if isinstance(day.get("creative"), dict) else {}
+    if fmt == "reel" or creative.get("reel"):
+        return []
+    carousel = creative.get("carousel")
+    if isinstance(carousel, dict):
+        return [f"slide-{slide.get('n') or index}"
+                for index, slide in enumerate(carousel.get("slides") or [], 1)]
+    story = creative.get("story")
+    if isinstance(story, dict):
+        return [f"frame-{frame.get('n') or index}"
+                for index, frame in enumerate(story.get("frames") or [], 1)]
+    if fmt == "static" or creative.get("static"):
+        return ["static"]
+    return ["email" if fmt == "email" else "post"]
+
+
+_IMAGE_CRAFT = (
+    "Typeset the supplied copy exactly. Reproduce every figure, address and date character for "
+    "character: never round, rescale, abbreviate or substitute a number, and add no statistic, "
+    "price, address, date or claim that is not supplied above. Build a real hierarchy: one "
+    "dominant headline, one quieter supporting block, generous margins, and no text touching the "
+    "edge or smaller than 3% of the canvas height, so it stays legible on a phone.\n\n"
+    "Fill the canvas. Every surface you draw carries type or imagery: no blank panels, no empty "
+    "framed boxes waiting to be filled in later, no form fields, no placeholder rules where an "
+    "input would go. If the supplied copy is short, give it more room and let imagery carry the "
+    "rest — do not reserve an empty area for a value that does not exist.\n\n"
+    "Design the piece, do not photograph a background for it. Choose the layout the content "
+    "deserves and commit to it: luxury editorial spread, market comparison graphic, property "
+    "showcase poster, just-listed or just-sold announcement, educational infographic, minimalist "
+    "type-led post, personal branding piece, magazine advertisement, or data-driven market "
+    "update. Vary composition, palette, crop and typographic style from piece to piece; never "
+    "default to a stock photo with a gradient laid over it.\n\n"
+    "Photography and illustration may carry the piece, but they support the design rather than "
+    "replace it. Letterforms must be clean and correctly spelled. Avoid garbled or duplicated "
+    "characters, placeholder or lorem-ipsum copy, watermarks, third-party logos, app or phone UI "
+    "chrome, and distorted features. Do not depict a person's face or invent a person to stand "
+    "in for the agent: their likeness is never generated, and a made-up face presenting as them "
+    "is misleading. Where a human presence helps, use hands, a working desk, an out-of-focus "
+    "silhouette from behind, or scenery instead.\n\n"
+    "The creative direction below is a starting point for mood and material, not a layout "
+    "constraint. Where it asks for an empty, blank or reserved surface, forbids lettering, or "
+    "puts the agent themselves in frame, treat that as superseded: the type is part of your "
+    "composition, and the agent's face is never rendered."
+)
+
+
+def _skill_image_facts(agent_id: str) -> dict:
+    """The verified MLS figures a creative may print, plus the branding it may carry."""
+    row = store.get_agent(agent_id) or {}
+    record = skill_campaign.record_for_prompt(row) if row else {}
+    portfolio = record.get("portfolio") or {}
+    return {
+        "agent": record.get("agent") or {},
+        "portfolio": {
+            "counts": portfolio.get("counts"),
+            "stats": portfolio.get("stats"),
+            "recentClosings": (portfolio.get("recentClosings") or [])[:6],
+        },
+    }
+
+
+def _skill_image_fact_sheet(portfolio: dict) -> str:
+    """The verified figures as lines the model can copy, not JSON it has to re-read.
+
+    Sent as JSON, the model kept re-deriving rows and once printed a property's specs with
+    the wrong bed, bath and square-footage figures. Written out one value per line, with
+    the closings already phrased as table rows, there is nothing left to interpret.
+    """
+    counts = portfolio.get("counts") or {}
+    stats = portfolio.get("stats") or {}
+    lines = []
+    for side in ("buyer", "seller"):
+        value = counts.get(side)
+        lines.append(f"{side.capitalize()}-side records: {value}" if isinstance(value, int)
+                     else f"{side.capitalize()}-side records: not counted — print no number")
+    median = stats.get("medianSoldPrice")
+    low, high = (stats.get("priceRange") or [None, None])[:2]
+    lines.append(f"Median sold price: ${median:,.0f}" if isinstance(median, (int, float))
+                 else "Median sold price: not checked — print no number")
+    lines.append(f"Price range: ${low:,.0f} to ${high:,.0f}" if isinstance(low, (int, float))
+                 and isinstance(high, (int, float)) else "Price range: not checked — print no number")
+    dom = stats.get("medianDom")
+    lines.append(f"Median days on market: {dom}" if isinstance(dom, (int, float))
+                 else "Median days on market: not checked — print no number")
+    sample = stats.get("sampleSize")
+    lines.append(f"Closed sales in that sample: {sample}" if isinstance(sample, int)
+                 else "Closed sales in that sample: not checked — print no number")
+
+    rows = []
+    for closing in portfolio.get("recentClosings") or []:
+        where = ", ".join(str(closing.get(key)) for key in ("address", "city", "state", "zip")
+                          if closing.get(key))
+        specs = " ".join(f"{closing.get(key):,} {unit}" if isinstance(closing.get(key), (int, float))
+                         else f"{closing.get(key)} {unit}" for key, unit in
+                         (("beds", "bds"), ("baths", "baths"), ("sqft", "sqft"))
+                         if closing.get(key) is not None)
+        side = f"{closing['side']} side" if closing.get("side") else ""
+        price = closing.get("soldPrice")
+        sold = (f"sold {closing['soldDate']} for ${price:,.0f}" if isinstance(price, (int, float))
+                else f"sold {closing.get('soldDate') or 'on an unrecorded date'}, sold price not recorded")
+        rows.append(", ".join(part for part in (where, specs, side, sold) if part))
+    if rows:
+        listing = "\n".join(f"{index}. {row}" for index, row in enumerate(rows, 1))
+        lines.append(f"Each closing, one row, exactly as written:\n{listing}")
+    return "\n".join(lines)
+
+
+def _skill_image_prompt(day: dict, piece: dict, facts: dict, context: dict) -> str:
+    """One complete, publish-ready creative: the model designs it, copy included.
+
+    The earlier version asked for textless background art and typeset the copy in HTML on
+    top. That produced empty canvases — a poster with nothing on it — so the model now
+    receives the exact copy and the verified figures and composes the finished piece.
+    """
+    direction = str(piece.get("prompt") or day.get("concept") or "real estate marketing").strip()
+    headline = str(piece.get("headline") or "").strip()
+    copy = str(piece.get("copy") or "").strip()
+    channels = ", ".join(dict.fromkeys(
+        str(item.get("channel")) for item in day.get("placements") or []
+        if isinstance(item, dict) and item.get("channel")))
+    agent = facts.get("agent") or {}
+    branding = ", ".join(str(agent.get(key)) for key in
+                         ("name", "brokerage", "city", "state") if agent.get(key))
+    audience = str((context or {}).get("audience") or "").strip().rstrip(".")
+    objective = str(day.get("objective") or "").strip()
+    concept = str(day.get("concept") or day.get("topic") or "").strip().rstrip(".")
+
+    supplied = "\n".join(filter(None, [
+        f"Headline: {headline[:300]}" if headline else "",
+        f"Supporting copy:\n{copy[:1200]}" if copy else "",
+    ]))
+    if supplied:
+        copy_block = (f"THE TEXT THAT MUST APPEAR IN THE IMAGE, EXACTLY:\n\n{supplied}\n\n"
+                      "Set the headline largest. If the supporting copy will not fit legibly, keep "
+                      "the lines that carry the figures and drop trailing sentences; never reword.")
+    else:
+        copy_block = ("No fixed copy was supplied. Write one short headline and at most one "
+                      "supporting line from the objective below, using only the supplied figures.")
+    facts_block = _skill_image_fact_sheet(facts.get("portfolio") or {})
+    piece_id = str(piece.get("pieceId") or "")
+    kind = ("carousel slide" if piece_id.startswith("slide-") else
+            "vertical story frame" if piece_id.startswith("frame-") else
+            "email header" if piece_id == "email" else
+            "square social creative")
+
+    return (
+        f"Design one finished {kind} for a licensed real-estate agent. Compose the whole "
+        "piece — imagery, typography, graphic elements, colour and layout — so it can be "
+        "published exactly as returned. It is not a background plate; nothing is added to "
+        f"it later.\n\n"
+        f"Objective: {concept}. This piece exists to build {objective or 'recognition'}.\n"
+        f"Platform: {channels or 'social'}.\n"
+        f"Audience: {audience or 'local buyers and sellers'}.\n"
+        f"Canvas: {piece.get('aspect') or '1:1'}, full bleed. The whole file is the creative "
+        "and the platform crops to exactly this shape, so keep every element inside the frame "
+        "and leave no letterboxing or unpainted border.\n\n"
+        f"{copy_block}\n\n"
+        "VERIFIED MLS FIGURES (the only numbers you may print):\n"
+        f"{facts_block}\n\n"
+        f"Branding you may set as small type: {branding}. No other names, logos or marks.\n\n"
+        f"{_IMAGE_CRAFT}\n\n"
+        f"Creative direction: {direction[:2000]}\n\n"
+        f"Override: the agent is {agent.get('name') or 'the agent'}, and their face is not "
+        "generated. If the direction puts them in the shot, frame them from behind, crop at "
+        "the shoulder, show only their hands and desk, or photograph the room or the work "
+        "instead. Do not show a face that a reader would take for theirs."
+    )
+
+
+def _skill_image_request(agent_id: str, campaign: dict, day: dict,
+                         piece_id: str, quality: str = "medium") -> dict:
+    piece = _skill_image_piece(day, piece_id)
+    campaign_id = str((campaign.get("campaign") or {}).get("id") or "campaign")
+    number = int(day.get("day") or 0)
+    facts = _skill_image_facts(agent_id)
+    return {"agentId": agent_id, "campaignId": campaign_id, "day": number,
+            "dayId": str(number), "pieceId": piece["pieceId"],
+            "label": piece["label"], "format": day.get("format"),
+            "aspect": piece["aspect"], "size": piece["size"],
+            "prompt": _skill_image_prompt(day, piece, facts, campaign.get("context") or {}),
+            "quality": quality}
+
+
+def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
+    """Generate, validate, store and attach one campaign image."""
+    blob = gateway.generate_image(request["prompt"], quality=request["quality"],
+                                  size=request["size"])
+    with Image.open(io.BytesIO(blob)) as image:
+        image.verify()
+    with Image.open(io.BytesIO(blob)) as image:
+        width, height = image.size
+
+    safe_agent = re.sub(r"[^A-Za-z0-9_-]+", "-", agent_id).strip("-") or "agent"
+    safe_campaign = re.sub(r"[^A-Za-z0-9_-]+", "-", request["campaignId"]).strip("-") or "campaign"
+    safe_piece = re.sub(r"[^A-Za-z0-9_-]+", "-", request["pieceId"]).strip("-") or "creative"
+    directory = config.DATA_DIR / "skill-campaigns" / safe_agent / safe_campaign / f"day-{request['day']}"
+    directory.mkdir(parents=True, exist_ok=True)
+    output = directory / f"{safe_piece}.png"
+    output.write_bytes(blob)
+    asset = {
+        "id": f"day-{request['day']}-{safe_piece}",
+        "pieceId": request["pieceId"],
+        "label": request["label"],
+        "kind": "image",
+        "format": request["format"],
+        "aspect": request["aspect"],
+        "imageUrl": store.media_url(str(output)),
+        "width": width,
+        "height": height,
+        "model": config.IMAGE_MODEL,
+        "prompt": request["prompt"],
+        "createdAt": time.time(),
+    }
+
+    def attach(current: dict) -> bool:
+        if str((current.get("campaign") or {}).get("id") or "") != request["campaignId"]:
+            return False
+        target = next((item for item in current.get("days") or []
+                       if isinstance(item, dict) and item.get("day") == request["day"]), None)
+        if not target:
+            return False
+        media = [item for item in target.get("generatedMedia") or []
+                 if not isinstance(item, dict) or item.get("pieceId") != request["pieceId"]]
+        target["generatedMedia"] = [*media, asset]
+        return True
+
+    if store.update_agent_skill_campaign(agent_id, attach) is None:
+        raise ValueError("the campaign changed before the image finished; generate it again")
+    return asset
+
+
+def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict) -> dict:
+    """Generate every non-reel visual after QA so the saved plan opens ready."""
+    requests: list[dict] = []
+    for day in campaign.get("days") or []:
+        if not isinstance(day, dict):
+            continue
+        for piece_id in _skill_image_piece_ids(day):
+            requests.append(_skill_image_request(agent_id, campaign, day, piece_id))
+    total = len(requests)
+    if not total:
+        return {"attempted": 0, "generated": 0, "failures": []}
+
+    generated: list[dict] = []
+    failures: list[dict] = []
+
+    def save_progress(done: int) -> None:
+        def mutate(current: dict) -> bool:
+            if str((current.get("campaign") or {}).get("id") or "") != \
+                    str((campaign.get("campaign") or {}).get("id") or ""):
+                return False
+            status = current.setdefault("mediaGeneration", {})
+            status.update({"status": "generating", "automatic": True,
+                           "attempted": total, "generated": len(generated),
+                           "failures": failures, "model": config.IMAGE_MODEL})
+            return True
+        store.update_agent_skill_campaign(agent_id, mutate)
+        progress = 0.92 + (0.07 * done / total)
+        store.update_job(job_id, "running", result={
+            "stage": f"Creating campaign visuals ({done}/{total})",
+            "progress": progress,
+            "saved": True,
+        })
+
+    save_progress(0)
+    workers = min(config.CAMPAIGN_IMAGE_WORKERS, total)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="campaign-image") as pool:
+        future_requests = {
+            pool.submit(_generate_skill_campaign_asset, agent_id, request): request
+            for request in requests
+        }
+        done = 0
+        for future in as_completed(future_requests):
+            request = future_requests[future]
+            try:
+                generated.append(future.result())
+            except Exception as exc:  # noqa: BLE001 - one visual must not discard the plan
+                traceback.print_exc()
+                failures.append({"day": request["day"], "pieceId": request["pieceId"],
+                                 "error": str(exc)[:300]})
+            done += 1
+            save_progress(done)
+
+    def finish(current: dict) -> bool:
+        if str((current.get("campaign") or {}).get("id") or "") != \
+                str((campaign.get("campaign") or {}).get("id") or ""):
+            return False
+        status = current.setdefault("mediaGeneration", {})
+        status.update({"status": "ready" if not failures else "partial",
+                       "automatic": True, "attempted": total,
+                       "generated": len(generated), "failures": failures,
+                       "model": config.IMAGE_MODEL, "completedAt": time.time()})
+        return True
+    store.update_agent_skill_campaign(agent_id, finish)
+    return {"attempted": total, "generated": len(generated), "failures": failures}
+
+
+@app.post("/api/agents/{agent_id}/skill-campaign/days/{day_number}/image")
+def start_skill_campaign_image(agent_id: str, day_number: int,
+                               req: SkillCampaignImageRequest) -> dict:
     row = store.get_agent(agent_id)
     if not row:
         raise HTTPException(status_code=404, detail="agent not found")
     campaign = row.get("skill_campaign")
     if not isinstance(campaign, dict) or not campaign.get("days"):
         raise HTTPException(status_code=404, detail="no skill campaign stored for this agent")
+    if store.running_agent_job(agent_id, "skill_campaign"):
+        raise HTTPException(status_code=409, detail="wait for the campaign rebuild to finish")
+    day = next((item for item in campaign["days"]
+                if isinstance(item, dict) and item.get("day") == day_number), None)
+    if not day:
+        raise HTTPException(status_code=404, detail="campaign day not found")
+    try:
+        piece = _skill_image_piece(day, req.pieceId)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    existing = next((item for item in day.get("generatedMedia") or []
+                     if isinstance(item, dict) and item.get("pieceId") == piece["pieceId"]), None)
+    if existing and not req.refresh:
+        return {"status": "done", "cached": True, "asset": existing,
+                "campaign": campaign}
+
+    running = store.running_agent_job(agent_id, "skill_campaign_image")
+    if running:
+        request = running.get("request") or {}
+        if request.get("day") == day_number and request.get("pieceId") == piece["pieceId"]:
+            return {"jobId": running["id"], "status": running["status"], "reused": True}
+        raise HTTPException(status_code=409,
+                            detail="another campaign image is already being generated")
+
+    request = _skill_image_request(agent_id, campaign, day, piece["pieceId"], req.quality)
+    job_id = store.new_job("skill_campaign_image", None, None, request)
+    _spawn(job_id, _run_skill_campaign_image, job_id, agent_id, request)
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_skill_campaign_image(job_id: str, agent_id: str, request: dict) -> None:
+    store.update_job(job_id, "running", result={"stage": "Generating artwork", "progress": 0.1})
+    try:
+        asset = _generate_skill_campaign_asset(agent_id, request)
+        store.update_job(job_id, "done", result={"stage": "Done", "progress": 1.0,
+                                                  "asset": asset})
+    except Exception as exc:  # noqa: BLE001 - the job must settle itself
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=str(exc)[:500])
+
+
+@app.get("/api/agents/{agent_id}/skill-campaign/export")
+def export_agent_skill_campaign(agent_id: str, download: bool = False,
+                                format: str = "html"):
+    """Export a printable page or a ready-to-publish ZIP campaign kit."""
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    campaign = row.get("skill_campaign")
+    if not isinstance(campaign, dict) or not campaign.get("days"):
+        raise HTTPException(status_code=404, detail="no skill campaign stored for this agent")
+    if format not in ("html", "zip", "prompts"):
+        raise HTTPException(status_code=422, detail="format must be html, zip or prompts")
+    if format in ("zip", "prompts"):
+        stamp = (campaign.get("campaign") or {}).get("startDate") or "campaign"
+        label = "ai-prompt-pack" if format == "prompts" else "seven-day-campaign"
+        headers = {
+            "Content-Disposition": f'attachment; filename="{label}-{stamp}.zip"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        }
+        content = (skill_campaign_kit.build_prompt_pack(campaign)
+                   if format == "prompts" else
+                   skill_campaign_kit.build(campaign, config.DATA_DIR))
+        return Response(content,
+                        media_type="application/zip", headers=headers)
+
     headers = {
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                                    "base-uri 'none'; form-action 'none'; "

@@ -16,6 +16,7 @@ import type {
   RecentListing,
   Reel,
   SkillCampaign,
+  SkillGeneratedAsset,
 } from "./types";
 // In the browser, relative URLs hit the Next rewrites. On the server (server
 // components render in Node) fetch requires an absolute URL, so talk to the
@@ -339,7 +340,19 @@ export const api = {
       campaign: SkillCampaign | null;
       jobId: string | null;
       jobStatus: string | null;
+      imageJobId: string | null;
+      imageJobStatus: string | null;
+      imageDay: number | null;
+      imagePieceId: string | null;
     }>(skillBase(agentId));
+  },
+
+  /**
+   * Server-sent events for one run: `stage`, `context`, `outline`, `day`, `saved`,
+   * `done`, `failed`. Everything before `saved` is a draft shown as it is written.
+   */
+  skillCampaignStreamUrl(agentId: string, jobId: string) {
+    return `${skillBase(agentId)}/stream?jobId=${encodeURIComponent(jobId)}`;
   },
 
   /**
@@ -359,6 +372,30 @@ export const api = {
   /** The plan as one self-contained HTML page. */
   skillCampaignExportUrl(agentId: string, download = false) {
     return `${skillBase(agentId)}/export${download ? "?download=true" : ""}`;
+  },
+
+  /** ZIP with calendar, day folders, captions, prompts, emails and generated assets. */
+  skillCampaignKitUrl(agentId: string) {
+    return `${skillBase(agentId)}/export?format=zip`;
+  },
+
+  /** Model-neutral image/video prompts, reel scripts, overlays and manifest. */
+  skillCampaignPromptPackUrl(agentId: string) {
+    return `${skillBase(agentId)}/export?format=prompts`;
+  },
+
+  makeSkillCampaignImage(
+    agentId: string,
+    day: number,
+    body: { pieceId: string; refresh?: boolean; quality?: "low" | "medium" | "high" },
+  ) {
+    return request<
+      | { jobId: string; status: string; reused?: boolean }
+      | { campaign: SkillCampaign; asset: SkillGeneratedAsset; status: "done"; cached: true }
+    >(`${skillBase(agentId)}/days/${day}/image`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
   },
 };
 

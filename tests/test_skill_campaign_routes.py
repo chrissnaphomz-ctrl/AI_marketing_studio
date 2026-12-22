@@ -6,10 +6,13 @@ stored campaign directly, which is exactly the state a finished job leaves behin
 
 import json
 import os
+import base64
+import io
 import sqlite3
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 
@@ -125,6 +128,7 @@ class RouteTests(unittest.TestCase):
         cls.client.__enter__()
         cls.store = store
         cls.config = config
+        cls.app_module = app_module
 
         with_plan = "fixture-skill-plan"
         store.upsert_agent(with_plan, {"id": with_plan, "name": "Fixture Agent",
@@ -146,7 +150,7 @@ class RouteTests(unittest.TestCase):
 
     def _drop_jobs(self):
         connection = sqlite3.connect(self.config.DB_PATH)
-        connection.execute("DELETE FROM jobs WHERE kind = 'skill_campaign'")
+        connection.execute("DELETE FROM jobs WHERE kind IN ('skill_campaign', 'skill_campaign_image')")
         connection.commit()
         connection.close()
 
@@ -167,6 +171,114 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["cached"])
 
+    def test_default_build_generates_every_non_reel_visual(self):
+        from unittest.mock import patch
+
+        campaign = fixture_campaign(self.agent_id)
+        base = campaign["days"][0]
+        campaign["days"].extend([
+            {**base, "day": 2, "format": "reel",
+             "creative": {"reel": {"hook": "h", "scenes": [{
+                 "at": "0-4", "spoken": "s", "overlay": "o",
+                 "visual": "v", "videoPrompt": "vp"}]}}},
+            {**base, "day": 3, "format": "carousel",
+             "creative": {"carousel": {"cover": "c", "finalAction": "a",
+                 "slides": [{"n": 1, "headline": "h1", "body": "b1", "imagePrompt": "p1"},
+                            {"n": 2, "headline": "h2", "body": "b2", "imagePrompt": "p2"}]}}},
+            {**base, "day": 4, "format": "story",
+             "creative": {"story": {"frames": [
+                 {"n": 1, "text": "t1", "sticker": "none", "visual": "v1", "videoPrompt": "p1"},
+                 {"n": 2, "text": "t2", "sticker": "none", "visual": "v2", "videoPrompt": "p2"}]}}},
+            {**base, "day": 5, "format": "text", "creative": None, "media": []},
+        ])
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        job_id = self.store.new_job(
+            "skill_campaign", None, None,
+            {"agentId": self.agent_id, "refresh": True, "settings": {}},
+        )
+        try:
+            with patch.object(self.app_module.skill_campaign, "build", return_value=campaign), \
+                    patch.object(self.app_module.gateway, "generate_image", return_value=png) as generate:
+                self.app_module._run_skill_campaign(job_id, self.agent_id, {})
+            job = self.store.get_job(job_id)
+            self.assertEqual(job["status"], "done")
+            self.assertEqual(generate.call_count, 6)
+            saved = self.store.get_agent(self.agent_id)["skill_campaign"]
+            self.assertEqual(saved["mediaGeneration"]["status"], "ready")
+            self.assertEqual(saved["mediaGeneration"]["attempted"], 6)
+            self.assertEqual(saved["mediaGeneration"]["generated"], 6)
+            self.assertEqual(len(saved["days"][0]["generatedMedia"]), 1)
+            self.assertNotIn("generatedMedia", saved["days"][1])
+            self.assertEqual(len(saved["days"][2]["generatedMedia"]), 2)
+            self.assertEqual(len(saved["days"][3]["generatedMedia"]), 2)
+            self.assertEqual(len(saved["days"][4]["generatedMedia"]), 1)
+        finally:
+            self.store.set_agent_skill_campaign(
+                self.agent_id, fixture_campaign(self.agent_id)
+            )
+            self._drop_jobs()
+
+    def test_a_non_reel_piece_generates_and_is_attached_to_the_day(self):
+        from unittest.mock import patch
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        try:
+            with patch.object(self.app_module, "_spawn") as spawn:
+                response = self.client.post(
+                    f"/api/agents/{self.agent_id}/skill-campaign/days/1/image",
+                    json={"pieceId": "static", "quality": "low"},
+                )
+            self.assertEqual(response.status_code, 200)
+            job_id = response.json()["jobId"]
+            spawn.assert_called_once()
+
+            attached = self.client.get(
+                f"/api/agents/{self.agent_id}/skill-campaign"
+            ).json()
+            self.assertEqual(attached["imageJobId"], job_id)
+            self.assertEqual(attached["imagePieceId"], "static")
+
+            request = self.store.get_job(job_id)["request"]
+            with patch.object(self.app_module.gateway, "generate_image", return_value=png):
+                self.app_module._run_skill_campaign_image(
+                    job_id, self.agent_id, request
+                )
+            job = self.store.get_job(job_id)
+            self.assertEqual(job["status"], "done")
+            campaign = self.store.get_agent(self.agent_id)["skill_campaign"]
+            asset = campaign["days"][0]["generatedMedia"][0]
+            self.assertEqual(asset["pieceId"], "static")
+            self.assertEqual(asset["model"], self.config.IMAGE_MODEL)
+            self.assertTrue(asset["imageUrl"].endswith("/day-1/static.png"))
+        finally:
+            self.store.set_agent_skill_campaign(
+                self.agent_id, fixture_campaign(self.agent_id)
+            )
+            self._drop_jobs()
+
+    def test_reel_image_generation_is_rejected(self):
+        campaign = fixture_campaign(self.agent_id)
+        campaign["days"][0]["format"] = "reel"
+        campaign["days"][0]["creative"] = {
+            "reel": {"hook": "Hook", "scenes": []}
+        }
+        self.store.set_agent_skill_campaign(self.agent_id, campaign)
+        try:
+            response = self.client.post(
+                f"/api/agents/{self.agent_id}/skill-campaign/days/1/image",
+                json={"pieceId": "static"},
+            )
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("reels", response.json()["detail"])
+        finally:
+            self.store.set_agent_skill_campaign(
+                self.agent_id, fixture_campaign(self.agent_id)
+            )
+
     def test_an_identical_running_job_is_joined_and_a_different_one_is_refused(self):
         settings = {"channels": ["instagram", "facebook", "linkedin", "email"],
                     "objective": "inquiries", "optIns": []}
@@ -181,6 +293,106 @@ class RouteTests(unittest.TestCase):
             conflict = self.client.post(f"/api/agents/{self.agent_id}/skill-campaign",
                                         json={"refresh": True, "objective": "visibility"})
             self.assertEqual(conflict.status_code, 409)
+        finally:
+            self._drop_jobs()
+
+    def _stream_frames(self, job_id: str, rows=None) -> list[tuple[str, dict]]:
+        """Read the stream. `rows` scripts a job row per poll, so a run can be watched
+        mid-flight without starting a worker; the final row repeats once exhausted."""
+        real_get_job = self.store.get_job
+        queue = list(rows or [])
+
+        def scripted_get_job(_job_id):
+            if not queue:
+                return real_get_job(_job_id)
+            return queue.pop(0) if len(queue) > 1 else queue[0]
+
+        if rows:
+            self.store.get_job = scripted_get_job
+        try:
+            response = self.client.get(
+                f"/api/agents/{self.agent_id}/skill-campaign/stream?jobId={job_id}")
+        finally:
+            self.store.get_job = real_get_job
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/event-stream", response.headers["content-type"])
+        # Without `no-transform` the Next dev server gzips this response and the browser
+        # buffers every frame, so the page shows nothing while the week is being written.
+        self.assertIn("no-transform", response.headers["cache-control"])
+        frames, event = [], None
+        for line in response.text.splitlines():
+            if line.startswith("event: "):
+                event = line[7:]
+            elif line.startswith("data: ") and event:
+                frames.append((event, json.loads(line[6:])))
+                event = None
+        return frames
+
+    def test_the_stream_replays_each_finished_piece_then_the_saved_plan(self):
+        day = {"day": 1, "format": "static", "concept": "the Clark sale"}
+        job_id = self.store.new_job("skill_campaign", None, None,
+                                    {"agentId": self.agent_id, "refresh": True})
+        rows = [
+            # The route reads the row once to validate the request before streaming.
+            {"kind": "skill_campaign", "status": "running",
+             "request": {"agentId": self.agent_id},
+             "result": {"stage": "outline", "progress": 0.2}},
+            {"kind": "skill_campaign", "status": "running",
+             "request": {"agentId": self.agent_id},
+             "result": {"stage": "outline", "progress": 0.2}},
+            {"kind": "skill_campaign", "status": "running",
+             "request": {"agentId": self.agent_id},
+             "result": {"stage": "days 1 of 7", "progress": 0.3,
+                        "context": {"positioning": "two closings a mile apart"},
+                        "outline": [{"day": 1, "format": "static"}],
+                        "draftDays": [day]}},
+            {"kind": "skill_campaign", "status": "done",
+             "request": {"agentId": self.agent_id},
+             "result": {"stage": "Done", "progress": 0.95, "days": 7, "passed": True,
+                        "saved": True, "media": {"status": "ready"}}},
+        ]
+        try:
+            frames = self._stream_frames(job_id, rows)
+        finally:
+            self._drop_jobs()
+
+        kinds = [kind for kind, _ in frames]
+        self.assertEqual(kinds, ["stage", "stage", "context", "outline", "day",
+                                 "stage", "saved", "done"])
+        by_kind = {kind: data for kind, data in frames}
+        self.assertEqual(by_kind["context"]["context"]["positioning"],
+                         "two closings a mile apart")
+        self.assertEqual(by_kind["day"]["day"]["day"], 1)
+        # `saved` reports the stored plan's size, not the draft's.
+        self.assertEqual(by_kind["saved"]["days"], len(
+            (self.store.get_agent(self.agent_id).get("skill_campaign") or {}).get("days") or []))
+        self.assertTrue(by_kind["done"]["passed"])
+
+    def test_a_failed_run_streams_its_report_and_then_stops(self):
+        report = {"passed": False, "attempts": [{"attempt": 1, "failingDays": [2]}]}
+        job_id = self.store.new_job("skill_campaign", None, None,
+                                    {"agentId": self.agent_id, "refresh": True})
+        try:
+            self.store.update_job(job_id, "failed",
+                                  result={"stage": "Quality gates", "report": report},
+                                  error="campaign failed QA after 3 attempt(s)")
+            frames = self._stream_frames(job_id)
+        finally:
+            self._drop_jobs()
+
+        kinds = [kind for kind, _ in frames]
+        self.assertEqual(kinds[-1], "failed")
+        self.assertNotIn("saved", kinds)
+        self.assertEqual(dict(frames)["failed"]["report"]["attempts"][0]["failingDays"], [2])
+
+    def test_the_stream_rejects_a_job_from_another_agent(self):
+        job_id = self.store.new_job("skill_campaign", None, None,
+                                    {"agentId": "fixture-no-plan", "refresh": True})
+        try:
+            response = self.client.get(
+                f"/api/agents/{self.agent_id}/skill-campaign/stream?jobId={job_id}")
+            self.assertEqual(response.status_code, 404)
+            self.assertIn("detail", response.json())
         finally:
             self._drop_jobs()
 
@@ -201,6 +413,114 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(headers["x-content-type-options"], "nosniff")
         self.assertIn("attachment;", headers["content-disposition"])
         self.assertIn("seven-day-campaign", headers["content-disposition"])
+
+    def test_zip_export_is_a_ready_to_use_campaign_kit(self):
+        campaign = fixture_campaign(self.agent_id)
+        asset = self.config.DATA_DIR / "skill-campaigns" / "fixture" / "static.png"
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_bytes(b"fixture-png")
+        campaign["days"][0]["generatedMedia"] = [{
+            "pieceId": "static", "imageUrl": "/media/skill-campaigns/fixture/static.png"
+        }]
+        self.store.set_agent_skill_campaign(self.agent_id, campaign)
+        try:
+            response = self.client.get(
+                f"/api/agents/{self.agent_id}/skill-campaign/export?format=zip"
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "application/zip")
+            self.assertIn("seven-day-campaign", response.headers["content-disposition"])
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                names = set(archive.namelist())
+                folder = "day-01-2026-12-22"
+                self.assertIn("README.md", names)
+                self.assertIn("calendar.csv", names)
+                self.assertIn("campaign.html", names)
+                self.assertIn("campaign.json", names)
+                self.assertIn("ai-prompt-pack/manifest.csv", names)
+                self.assertIn("ai-prompt-pack/day-01-static/day-01-static-prompt.txt", names)
+                self.assertIn(f"{folder}/publish-brief.md", names)
+                self.assertIn(f"{folder}/creative.md", names)
+                self.assertIn(f"{folder}/captions/instagram.txt", names)
+                self.assertIn(f"{folder}/assets/static.png", names)
+                self.assertIn("email-sequences/01-past-clients/email-01.txt", names)
+                caption = archive.read(f"{folder}/captions/instagram.txt").decode()
+                self.assertEqual(
+                    caption.strip(),
+                    "2120 Clark closed at $895,000. <script>alert(1)</script>",
+                )
+                self.assertEqual(
+                    archive.read(f"{folder}/assets/static.png"), b"fixture-png"
+                )
+        finally:
+            self.store.set_agent_skill_campaign(
+                self.agent_id, fixture_campaign(self.agent_id)
+            )
+
+    def test_prompt_pack_separates_reel_prompts_voiceover_and_overlays(self):
+        campaign = fixture_campaign(self.agent_id)
+        day = campaign["days"][0]
+        day["format"] = "reel"
+        day["creative"] = {"reel": {
+            "hook": "One market fact",
+            "runtimeSeconds": 12,
+            "assembly": "Cut on the beat.",
+            "scenes": [{"at": "0-4", "spoken": "The voiceover line.",
+                        "overlay": "Exact overlay", "visual": "Abstract skyline",
+                        "videoPrompt": "Slow push toward an abstract desert skyline.",
+                        "negative": "words, logos"}],
+        }}
+        day["media"] = [{"id": "d1-scene-1", "kind": "video", "aspect": "9:16",
+                         "seconds": 12,
+                         "prompt": "Slow push toward an abstract desert skyline."}]
+        self.store.set_agent_skill_campaign(self.agent_id, campaign)
+        try:
+            response = self.client.get(
+                f"/api/agents/{self.agent_id}/skill-campaign/export?format=prompts"
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("ai-prompt-pack", response.headers["content-disposition"])
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                names = set(archive.namelist())
+                prompt = "day-01-reel/day-01-scene-01-prompt.txt"
+                self.assertIn("README.md", names)
+                self.assertIn("manifest.csv", names)
+                self.assertIn("manifest.json", names)
+                self.assertIn(prompt, names)
+                self.assertIn("day-01-reel/voiceover-script.txt", names)
+                self.assertIn("day-01-reel/overlays.csv", names)
+                self.assertIn("day-01-reel/assembly.txt", names)
+                self.assertIn(
+                    "Slow push toward an abstract desert skyline",
+                    archive.read(prompt).decode(),
+                )
+                self.assertIn(
+                    "approximately 4 seconds", archive.read(prompt).decode()
+                )
+                self.assertNotIn(
+                    "approximately 12 seconds", archive.read(prompt).decode()
+                )
+                self.assertNotIn(
+                    "Exact overlay", archive.read(prompt).decode()
+                )
+                self.assertIn(
+                    "The voiceover line",
+                    archive.read("day-01-reel/voiceover-script.txt").decode(),
+                )
+                self.assertIn(
+                    "Exact overlay",
+                    archive.read("day-01-reel/overlays.csv").decode(),
+                )
+        finally:
+            self.store.set_agent_skill_campaign(
+                self.agent_id, fixture_campaign(self.agent_id)
+            )
+
+    def test_export_rejects_an_unknown_format(self):
+        response = self.client.get(
+            f"/api/agents/{self.agent_id}/skill-campaign/export?format=pdf"
+        )
+        self.assertEqual(response.status_code, 422)
 
     def test_export_without_a_plan_is_a_404_json_detail(self):
         response = self.client.get("/api/agents/fixture-no-plan/skill-campaign/export")

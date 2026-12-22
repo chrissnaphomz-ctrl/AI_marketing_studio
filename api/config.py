@@ -75,6 +75,10 @@ IMAGE_MODEL = os.environ.get("AMS_IMAGE_MODEL", "gpt-image-2")
 # would tie up the event loop, so edits run as background jobs.
 IMAGE_TIMEOUT_S = int(os.environ.get("AMS_IMAGE_TIMEOUT", "600"))
 TEXT_TIMEOUT_S = int(os.environ.get("AMS_TEXT_TIMEOUT", "120"))
+# A full seven-day plan can contain a dozen non-reel visuals. Generate a few in
+# parallel so the default ready-to-review build does not take an hour, while
+# keeping enough headroom for gateways with conservative rate limits.
+CAMPAIGN_IMAGE_WORKERS = max(1, min(4, int(os.environ.get("AMS_CAMPAIGN_IMAGE_WORKERS", "3"))))
 
 DEFAULT_MAX_PHOTOS = int(os.environ.get("AMS_MAX_PHOTOS", "20"))
 

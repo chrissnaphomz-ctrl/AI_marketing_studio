@@ -617,6 +617,30 @@ def set_agent_skill_campaign(agent_id: str, payload: dict) -> None:
                      (json.dumps(payload), time.time(), agent_id))
 
 
+def update_agent_skill_campaign(agent_id: str, mutate) -> dict | None:
+    """Atomically mutate the stored seven-day campaign.
+
+    Generated creative jobs finish independently of the page. Keeping the
+    read and write under one lock prevents one finished asset from erasing
+    another campaign mutation.
+    """
+    now = time.time()
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT skill_campaign FROM agents WHERE id = ?",
+                           (agent_id,)).fetchone()
+        if not row or not row["skill_campaign"]:
+            return None
+        try:
+            campaign = json.loads(row["skill_campaign"])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(campaign, dict) or mutate(campaign) is False:
+            return None
+        conn.execute("UPDATE agents SET skill_campaign = ?, updated_at = ? WHERE id = ?",
+                     (json.dumps(campaign), now, agent_id))
+        return campaign
+
+
 def set_agent_dossier(agent_id: str, payload: dict | None, error: str | None) -> None:
     """Same rule again: a failed refresh keeps the last good dossier."""
     now = time.time()

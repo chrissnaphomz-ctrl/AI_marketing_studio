@@ -694,8 +694,17 @@ class ExportRouteTest(unittest.TestCase):
 
     @classmethod
     def _forget_api_modules(cls):
+        import api
+
         for name in cls.API_MODULES:
             sys.modules.pop(name, None)
+            # Popping `sys.modules` alone is not enough: the `api` package keeps
+            # the old module as an attribute, and `from api import config`
+            # returns that stale binding (measured: DATA_DIR stayed on the real
+            # data/ directory). Dropping the attribute forces the re-import.
+            attribute = name.split(".", 1)[1]
+            if hasattr(api, attribute):
+                delattr(api, attribute)
 
     @classmethod
     def setUpClass(cls):

@@ -5,15 +5,20 @@ sandbox route behind `AMS_SANDBOX` for pipeline development.
 
 The pipeline is staged rather than one prompt, because one prompt for seven days of
 copy with media prompts exceeds `TEXT_TIMEOUT_S` (120 s) long before it hits the token
-budget: context -> days in batches of three -> the email sequence -> the playbooks.
-Each stage loads its slice of the skill text (`api/skill_roster.py`) and the agent
-record with the two contact fields removed.
+budget: context -> one call per day -> the email sequence -> the playbooks. Each stage
+loads its slice of the skill text (`api/skill_roster.py`) and the agent record with the
+two contact fields removed.
+
+Days are written one per call and up to `DAY_WORKERS` calls run at once, so the
+streaming route in `api/app.py` can show each finished day while the rest are still
+being written, and the whole week finishes sooner than three sequential batches did.
 """
 from __future__ import annotations
 
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from typing import Any, Callable
 
@@ -22,7 +27,7 @@ from . import config, gateway, skill_qa, skill_roster
 MODEL = config.RESEARCH_MODEL
 MAX_TOKENS = 16_000
 TEMPERATURE = 0.4
-DAY_BATCH = 3
+DAY_WORKERS = 3
 MAX_RETRIES = 3
 OUT_DIR = config.DATA_DIR / "skill-test"
 
@@ -104,6 +109,17 @@ ASSUMPTIONS = {
 def _progress(callback: Callable[[str], None] | None, message: str) -> None:
     if callback:
         callback(message)
+
+
+def _emit(callback: Callable[[dict], None] | None, event: dict) -> None:
+    """A finished piece of the plan, safe to show before the gates have run.
+
+    Events are `context`, `outline` and `day`. The streaming route and its UI label
+    everything from here as a draft; only `store.set_agent_skill_campaign` makes the
+    plan real.
+    """
+    if callback:
+        callback(event)
 
 
 def record_for_prompt(agent_row: dict) -> dict:
@@ -309,7 +325,10 @@ call to action, and use only the properties listed. Copy `concept` through uncha
 
 One piece of work per day, placed natively on the chosen channels. Everything is AI-generated:
 reel scenes need a per-scene video prompt and a negative prompt, images need an image prompt,
-voiceover states tone and pace. Never write an instruction that needs a camera operator. Never
+voiceover states tone and pace. An image prompt describes the finished, designed creative —
+layout, typography, imagery — because the image model sets the copy itself; only reel scene
+prompts keep legible text out of frame, since the reel typesets its overlays. Never write an
+instruction that needs a camera operator. Never
 state a price, square footage, address, bed or bath count that is not in the record above.
 
 Return JSON:
@@ -349,7 +368,8 @@ Three rules that cost a full regeneration when broken:
   counts (24 seller / 25 buyer). Never both, in any block, because they are different books.
 - Before returning, re-read every caption and scene. Delete any negation list ("no X, no Y"), any
   em dash, and any sentence whose fact is not in the record above."""
-    label = f"days {slots[0][0]}-{slots[-1][0]}"
+    label = (f"day {slots[0][0]}" if len(slots) == 1
+             else f"days {slots[0][0]}-{slots[-1][0]}")
     if fixes:
         label += " (repair)"
     data = _ask(label, _system("days"), user)
@@ -507,8 +527,41 @@ def _repair_day(record: dict, context: dict, settings: dict, number: int, date_i
     return days[0]
 
 
+def _write_day(record: dict, context: dict, settings: dict,
+               item: tuple[int, str, str], slot: dict) -> dict:
+    number, iso, weekday = item
+    return days_batches(record, context, settings, [(number, iso, weekday, slot)])[0]
+
+
+def _generate_days(record: dict, context: dict, settings: dict,
+                   dates: list[tuple[int, str, str]], slots: list[dict],
+                   *, progress: Callable[[str], None] | None = None,
+                   on_event: Callable[[dict], None] | None = None) -> list[dict]:
+    """One model call per day, a few days at a time.
+
+    Each day depends only on its own outline slot, so the calls are independent. The
+    week is written in the time of the slowest few rather than the sum of every batch,
+    and every finished day is emitted at once — that is what makes the week readable
+    while the rest of it is still being written.
+    """
+    results: dict[int, dict] = {}
+    items = list(zip(dates, slots))
+    workers = max(1, min(DAY_WORKERS, len(items)))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="campaign-day") as pool:
+        futures = {pool.submit(_write_day, record, context, settings, item, slot): item[0]
+                   for item, slot in items}
+        for future in as_completed(futures):
+            number = futures[future]
+            day = future.result()
+            results[number] = day
+            _emit(on_event, {"type": "day", "day": day})
+            _progress(progress, f"days {len(results)} of {len(items)}")
+    return [results[number] for number in sorted(results)]
+
+
 def build(agent_row: dict, settings: dict | None = None,
-          progress: Callable[[str], None] | None = None) -> dict:
+          progress: Callable[[str], None] | None = None,
+          on_event: Callable[[dict], None] | None = None) -> dict:
     settings = settings or {}
     channels = settings.get("channels") or ["instagram", "facebook", "linkedin", "email"]
     settings = {
@@ -542,6 +595,7 @@ def build(agent_row: dict, settings: dict | None = None,
         report.setdefault("contextAttempts", []).append({"attempt": attempt, "issues": notes})
     else:
         raise QAError({**report, "stage": "context", "issues": notes})
+    _emit(on_event, {"type": "context", "context": context})
 
     offer_name = str((context.get("offer") or {}).get("name") or "")
 
@@ -564,13 +618,12 @@ def build(agent_row: dict, settings: dict | None = None,
     else:
         raise QAError({**report, "stage": "outline", "issues": notes})
     slots = outline["slots"]
+    _emit(on_event, {"type": "outline", "slots": slots})
 
     # --- days ---------------------------------------------------------------
-    _progress(progress, f"days 1-{len(dates)}")
-    days: list[dict] = []
-    for start in range(0, len(dates), DAY_BATCH):
-        chunk = [(n, iso, wd, slots[n - 1]) for n, iso, wd in dates[start:start + DAY_BATCH]]
-        days += days_batches(record, context, settings, chunk)
+    _progress(progress, f"days 0 of {len(dates)}")
+    days = _generate_days(record, context, settings, dates, slots,
+                          progress=progress, on_event=on_event)
 
     # --- sequence and playbooks --------------------------------------------
     _progress(progress, "sequence")
@@ -641,6 +694,7 @@ def build(agent_row: dict, settings: dict | None = None,
                 days[number - 1] = _repair_day(record, context, settings, number, dates[number - 1],
                                                slots[number - 1], grouped[number])
                 report.setdefault("regenerated", []).append(number)
+                _emit(on_event, {"type": "day", "day": days[number - 1], "repaired": True})
             except (gateway.GatewayError, ValueError) as exc:
                 report.setdefault("repairErrors", {})[number] = str(exc)[:200]
         days = [day for day in days if day]

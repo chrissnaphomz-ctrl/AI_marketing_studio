@@ -111,6 +111,10 @@ def setUpModule():
     sc = skill_campaign
 
 
+def _is_day_stage(stage):
+    return stage == "days" or stage.startswith("days ") or stage.startswith("day ")
+
+
 class FakeModel:
     """Answers each stage; `bad_days` lists the days that come back wrong, by attempt."""
 
@@ -128,7 +132,7 @@ class FakeModel:
             return context_payload()
         if stage == "outline":
             return outline_payload()
-        if stage.startswith("days"):
+        if stage == "days" or stage.startswith("days ") or stage.startswith("day "):
             days = []
             for number, iso, weekday, concept, fmt, objective, cta in BRIEF.findall(user):
                 number = int(number)
@@ -186,8 +190,8 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(campaign["qa"]["regenerated"], [2])
         self.assertEqual(campaign["days"][1]["format"], "carousel")
         self.assertEqual(model.calls.count("copy-review"), 1)
-        # Three initial batches plus one repair call for the single bad day.
-        self.assertEqual(sum(1 for stage in model.calls if stage.startswith("days")), 4)
+        # One call per day for the seven initial days, plus one repair call for day 2.
+        self.assertEqual(sum(1 for stage in model.calls if _is_day_stage(stage)), 8)
 
     def test_channel_case_is_normalized_before_qa(self):
         rows = [day_payload(1, "2026-12-22", "Tuesday", "concept alpha",
@@ -205,13 +209,13 @@ class LoopTests(unittest.TestCase):
                 self.assertTrue(campaign["qa"]["passed"])
                 self.assertEqual(model.calls.count(stage), 2)
 
-    def test_invalid_json_in_a_day_batch_is_retried_before_splitting(self):
-        model = FakeModel(bad_first_attempt=(), fail_once=("days 1-3",))
+    def test_invalid_json_on_one_day_is_retried_before_splitting(self):
+        model = FakeModel(bad_first_attempt=(), fail_once=("day 1",))
         sc._ask = model
         campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
         self.assertTrue(campaign["qa"]["passed"])
-        self.assertEqual(model.calls.count("days 1-3"), 2)
-        self.assertEqual(sum(1 for stage in model.calls if stage.startswith("days")), 4)
+        self.assertEqual(model.calls.count("day 1"), 2)
+        self.assertEqual(sum(1 for stage in model.calls if _is_day_stage(stage)), 8)
 
     def test_a_day_that_never_passes_stops_after_three_attempts_and_writes_nothing(self):
         model = FakeModel(bad_first_attempt=set(), always_bad=True)
@@ -221,10 +225,10 @@ class LoopTests(unittest.TestCase):
         report = caught.exception.report
         self.assertFalse(report["passed"])
         self.assertEqual(len(report["attempts"]), sc.MAX_RETRIES)
-        # Three initial batches, then six repairs per attempt: day 5 is the one day whose
+        # Seven initial days, then six repairs per attempt: day 5 is the one day whose
         # fake output (a reel) happens to match its outline slot, so it is never regenerated.
-        self.assertEqual(sum(1 for stage in model.calls if stage.startswith("days")),
-                         3 + 3 * 6)
+        self.assertEqual(sum(1 for stage in model.calls if _is_day_stage(stage)),
+                         7 + 3 * 6)
 
     def test_the_campaign_is_only_saved_after_the_gates_pass(self):
         import tempfile
@@ -239,6 +243,34 @@ class LoopTests(unittest.TestCase):
             self.assertTrue(Path(paths["roadmap"]).exists())
             saved = json.loads(Path(paths["campaign"]).read_text())
             self.assertTrue(saved["qa"]["passed"])
+
+    def test_each_finished_piece_is_emitted_while_the_rest_keep_writing(self):
+        sc._ask = FakeModel()
+        events = []
+        stages = []
+        sc.build(agent_row(), {"startDate": "2026-12-22"},
+                 progress=stages.append, on_event=events.append)
+        kinds = [event["type"] for event in events]
+        # Context and the outline come first, then one day at a time, in the order the
+        # model happened to finish them (workers run concurrently, so not day order).
+        self.assertEqual(kinds[:2], ["context", "outline"])
+        days = [event["day"] for event in events if event["type"] == "day"]
+        # Day 2 is emitted twice: once as written, once again after the QA repair.
+        self.assertEqual(sorted({day["day"] for day in days}), list(range(1, 8)))
+        self.assertEqual(len(days), 8)
+        self.assertEqual([event["day"]["day"] for event in events
+                          if event["type"] == "day" and event.get("repaired")], [2])
+        self.assertIn("days 0 of 7", stages)
+        self.assertIn("days 7 of 7", stages)
+
+    def test_a_repaired_day_is_emitted_again_marked_repaired(self):
+        sc._ask = FakeModel()
+        events = []
+        sc.build(agent_row(), {"startDate": "2026-12-22"}, on_event=events.append)
+        repaired = [event for event in events
+                    if event["type"] == "day" and event.get("repaired")]
+        self.assertEqual([event["day"]["day"] for event in repaired], [2])
+        self.assertEqual(repaired[0]["day"]["format"], "carousel")
 
 
 class ReplyParsingTests(unittest.TestCase):

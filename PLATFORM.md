@@ -38,6 +38,8 @@ relative URLs).
 | `POST /api/agents/{id}/marketing` | generate both as a background job; `{refresh: true}` regenerates without discarding the previous result on failure |
 | `GET /api/agents/{id}/skill-campaign` | the stored seven-day skill plan, plus any generation running now so a reloaded page reattaches |
 | `POST /api/agents/{id}/skill-campaign` | build (or join) the seven-day plan as a background job; nothing is stored unless every quality gate passes |
+| `POST /api/agents/{id}/skill-campaign/days/{n}/image` | generate one piece — `{pieceId, refresh, quality}` — as a background job; `pieceId` is `static`, `post`, `email`, `slide-N` or `frame-N`, and only one image job runs per agent (`409` for a different piece) |
+| `GET /api/agents/{id}/skill-campaign/stream?jobId=…` | server-sent events for one run: the context, the outline, then each day as it is written, then `saved`, `done` or `failed` (see below) |
 | `GET /api/agents/{id}/skill-campaign/export` | the seven-day plan as one self-contained HTML page |
 
 Image edits take 80–310 s on this gateway, so they run as jobs with polling
@@ -45,6 +47,49 @@ rather than a blocking request. Reloading the page reattaches to a running job.
 Reel renders are jobs too: while one runs, `GET /api/jobs/{id}` carries
 `result.stage` (a human-readable step) and `result.progress` (0–1), which the
 video tab polls every 2 s. The finished job's `result` is the reel payload itself.
+
+The seven-day plan writes one day per model call, up to three calls at once, and
+copies each finished piece into the job row. `GET /api/agents/{id}/skill-campaign/stream`
+forwards that row as `text/event-stream`, so a page shows the week appearing one
+day at a time instead of waiting for the whole run:
+
+```
+event: stage    {"stage": "days 3 of 7", "progress": 0.4}
+event: context  {"context": {…}}          # once, after S0
+event: outline  {"slots": [{…}, …]}       # once, before any day's copy exists
+event: day      {"day": {…}, "repaired": false}   # once per finished day
+event: saved    {"days": 7}               # the gates passed and the plan is stored
+event: done     {"days": 7, "media": {…}, "passed": true}
+event: failed   {"error": "…", "report": {…}}     # nothing was saved
+```
+
+Everything before `saved` is a draft and is labelled as one in the UI; the page
+renders the stored campaign (not the draft) once `saved` arrives, and keeps
+receiving `stage` events while the artwork generates. A `: ping` comment every
+10 s keeps proxies from idling out, and each connection is closed after 30 s
+(`event: end`) because `uvicorn --reload` waits for open connections before it
+restarts — the browser reconnects on its own and the route replays what the new
+connection missed. A `Cache-Control: no-transform` header is required: without
+it the Next dev server gzips the response and the browser buffers every frame.
+The route polls the job row itself, so a client that connects late replays what
+has been produced so far, and a reload resumes mid-run. `web/lib/api.ts` falls
+back to the 2.5 s job poll if the stream cannot be established (`EventSource`
+unsupported, or no frame for 12 s after a disconnect), and the job row carries
+the same `context` / `outline` / `draftDays` fields.
+
+Each generated image is a **finished creative, not a background plate**:
+`_skill_image_prompt` hands the model the day's objective, platform, audience, the exact
+headline and supporting copy, the verified MLS figures (counts, stats, up to six recent
+closings) and the agent's branding, and asks it to typeset and lay the whole piece out so
+the file can be published as returned. The UI therefore shows the artwork as it is and
+keeps the copy beside it for reuse in the caption instead of layering it back over the
+image. Only reel scene footage keeps legible text out of frame, because the reel
+typesets its overlays itself. The stored `negative` on older plans is deliberately not
+sent any more — it forbade lettering. The one subject the prompt still refuses to render
+is the agent's own face: a plan's `visual` direction may put the agent at a desk, and the
+model will happily invent a photoreal stand-in, so `_IMAGE_CRAFT` supersedes any direction
+that puts the agent in frame and an `Override:` paragraph after the direction asks for
+hands, a desk, a rear silhouette or the room instead.
 
 ## Portfolio draft and presence strategy
 

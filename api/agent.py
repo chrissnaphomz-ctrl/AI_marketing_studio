@@ -796,6 +796,23 @@ def _own_agent_name(row: dict, side: str) -> str | None:
     return None
 
 
+def _address_identity(address: str) -> str:
+    """The address with the differences boards disagree about removed.
+
+    The same home arrives as "15209 Ridgebriar Lane" on one board and
+    "15209 Ridgebriar Ln" on another, so case, punctuation and spacing are not
+    enough: the street suffix and the compass direction are expanded to one
+    spelling, and everything else is squashed together.
+    """
+    words = {"ln": "lane", "st": "street", "ave": "avenue", "av": "avenue",
+             "blvd": "boulevard", "dr": "drive", "rd": "road", "ct": "court",
+             "pl": "place", "cir": "circle", "ter": "terrace", "pkwy": "parkway",
+             "hwy": "highway", "trl": "trail", "sq": "square", "plz": "plaza",
+             "n": "north", "s": "south", "e": "east", "w": "west"}
+    tokens = re.sub(r"[^a-z0-9 ]+", " ", address.lower()).split()
+    return "".join(words.get(token, token) for token in tokens)
+
+
 def _sold_record(row: dict, side: str) -> dict | None:
     """One closed sale, from either row shape.
 
@@ -843,13 +860,16 @@ def _sold_record(row: dict, side: str) -> dict | None:
         return None
 
     # One sale is syndicated to several boards with a different listingId per
-    # board, so the property itself plus the close date is the identity.
-    if public_id not in (None, ""):
+    # board, so the property itself plus the close date is the identity. The
+    # public id ranks below the address, not above it: preferring it kept both
+    # board's copy of the same sale, and the profile then counted (and printed)
+    # one home twice.
+    if address_line:
+        identity = "a" + _address_identity(address_line)
+    elif public_id not in (None, ""):
         identity = f"p{public_id}"
-    elif mls_number:
-        identity = f"n{mls_number}"
     else:
-        identity = "a" + re.sub(r"\s+", "", address_line.lower())
+        identity = f"n{mls_number}"
 
     return {
         "key": f"{identity}|{sold_date or 'unknown'}",

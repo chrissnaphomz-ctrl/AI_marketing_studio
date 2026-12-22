@@ -137,8 +137,9 @@ and reviewable in a test.
 
 ### 3.2 Stages
 
-Each stage is one gateway call (or one batch, as today), with its own skill slice and its
-own output contract. Stages S1–S4 and S8 exist today; S0, S5, S6, S7 are new.
+Each stage is one gateway call, with its own skill slice and its own output contract —
+except S4, which the shipped code (`api/skill_campaign.py`) runs as one call per day, up
+to three at a time. Stages S1–S4 and S8 exist today; S0, S5, S6, S7 are new.
 
 | Stage | Existing code | Skill slice | Output |
 | --- | --- | --- | --- |
@@ -167,6 +168,32 @@ marked done.
   skill block plus the record slice fits, and trims the record (not the rules) first.
 - Cost: three new calls (S0, S5, S6) plus one QA pass, roughly 20–40 s each on
   `anthropic/claude-sonnet-5.5`. No Monid spend, no MLS calls — this layer is model-only.
+
+### 3.4 The shipped pipeline, and how a page watches it
+
+`build()` in `api/skill_campaign.py` runs context → outline → days → email sequence →
+playbooks → copy review → deterministic gates. It reports progress through two optional
+callbacks: `progress(message)` for the stage line and `on_event(event)` for finished work.
+
+- **Days are one call each.** `_generate_days` submits one `days_batches` call per date on
+  a `ThreadPoolExecutor` of `DAY_WORKERS = 3`, and returns them in day order however they
+  finish. A failed day keeps its single-day retry inside `days_batches`, so splitting is a
+  property of the call rather than a fallback stage.
+- **Each finished day is emitted immediately** as `{"type": "day", "day": {...}}`. QA
+  repairs emit the corrected day again with `"repaired": True`. Context and the outline
+  are emitted the same way. Nothing is saved before the gates pass: an emitted day is a
+  draft, and the UI labels it as one.
+- **Failure is still all-or-nothing.** A `QAError` emits nothing new and stores nothing;
+  the job ends `failed` with the full report, and any draft already emitted stays labelled
+  as a draft.
+
+The application half (`api/app.py`) copies those events into the job row — `context`,
+`outline`, `draftDays`, then `saved` — and serves them as server-sent events from
+`GET /api/agents/{id}/skill-campaign/stream?jobId=…`. The route polls the row rather than
+holding per-client state, so a reload replays everything produced so far. `saved` is
+emitted as soon as the campaign is stored, before the automatic artwork begins, which is
+what lets the week be readable while GPT Image is still working. Event names, the polling
+fallback and the draft rule are documented in [../PLATFORM.md](../PLATFORM.md).
 
 ## 4. Payload additions (schema v2, additive)
 

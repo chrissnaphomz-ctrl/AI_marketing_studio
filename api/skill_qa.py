@@ -187,11 +187,17 @@ def check_facts(day: dict, agent_row: dict, path: str) -> list[Issue]:
         if value not in facts["sqft"] and value not in facts["sqft_differences"]:
             issues.append(Issue(path, f"square footage {value:,} is not in the agent record"))
 
-    # Mask money, square footage, times and ZIPs before looking for house numbers: the
-    # digits inside "$905,000" are not an address, and neither is a ZIP.
+    # Mask money, square footage, times, dates and ZIPs before looking for house numbers:
+    # the digits inside "$905,000" are not an address, and neither is a ZIP. Three shapes
+    # slipped through and failed a whole build on a false positive: a comma-grouped price
+    # written without a "$" ("603,000 Ontario" gave the house number 000), a year followed
+    # by a name ("in 2025 Ridgebriar …" gave 2025), and an ISO close date.
     masked = re.sub(r"\$[\d,]+", " MONEY ", text)
+    masked = re.sub(r"\b\d{1,3}(?:,\d{3})+\b", " MONEY ", masked)
     masked = re.sub(r"[\d,]+\s*(?:sq\.?\s*ft|square feet|sqft)", " SQFT ", masked, flags=re.I)
     masked = re.sub(r"\b\d{1,2}:\d{2}\b", " TIME ", masked)
+    masked = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " DATE ", masked)
+    masked = re.sub(r"\b(?:19|20)\d{2}\b", " YEAR ", masked)
     for zipcode in facts["zips"]:
         if zipcode and zipcode != "None":
             masked = re.sub(rf"\b{zipcode}\b", " ZIP ", masked)

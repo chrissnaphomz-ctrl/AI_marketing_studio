@@ -145,6 +145,7 @@ export type JobResult = {
   idx?: number;
   stage?: string;
   progress?: number;
+  asset?: SkillGeneratedAsset;
   /** Set by `agent_enrich` jobs only: the profile as it stands when the job ends. */
   agent?: AgentPayload | null;
 } & Partial<Reel>;
@@ -688,6 +689,21 @@ export type SkillCreative = {
   static?: { headline: string; body: string; imagePrompt: string; negative?: string };
 };
 
+export type SkillGeneratedAsset = {
+  id: string;
+  pieceId: string;
+  label: string;
+  kind: "image";
+  format: string;
+  aspect: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+  model: string;
+  prompt: string;
+  createdAt: number;
+};
+
 export type SkillDay = {
   day: number;
   date: string;
@@ -704,6 +720,8 @@ export type SkillDay = {
   placements: SkillPlacement[];
   followUp?: { publicReply?: string; privateReply?: string; question?: string };
   checklist: string[];
+  /** GPT Image outputs generated automatically for this day's non-reel pieces. */
+  generatedMedia?: SkillGeneratedAsset[];
 };
 
 export type SkillSlot = {
@@ -767,6 +785,16 @@ export type SkillCampaign = {
   outline: SkillSlot[];
   sequences: SkillSequence[];
   days: SkillDay[];
+  mediaGeneration?: {
+    status: "generating" | "ready" | "partial";
+    automatic: boolean;
+    attempted: number;
+    generated: number;
+    failures: { day: number; pieceId: string; error: string }[];
+    model: string;
+    startedAt: number;
+    completedAt: number | null;
+  };
   playbooks: {
     playbooks: {
       channel: string;

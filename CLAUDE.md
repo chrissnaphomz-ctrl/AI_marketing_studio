@@ -41,12 +41,19 @@ The whole tree is tracked except `claude/` (local vendor captures and briefs); g
   2026-12-15 — forcing a reload mid-request reproduces it; 12/20/35/50 s idle gaps do not).
   `web/lib/api.ts` retries once when a 5xx body is not JSON: the API always answers errors
   as JSON `{"detail": ...}`, so a non-JSON 5xx can only be the proxy page.
-- Image edits, reel renders and agent enrichment run as background jobs (`jobs` table +
-  `GET /api/jobs/{id}`), because one edit takes 80-310 s, a five-scene reel about 22-24 s
-  of CPU, and the agent's Monid presence 25-57 s. The UI polls (3 s / 2 s) and reattaches
-  after a reload. Agent enrichment is the one job that can write a partial result: each
-  half records its own error and the job still ends `done` unless both failed, so the UI
-  can say which half is stale.
+- Image edits, reel renders, agent enrichment and the seven-day plan run as background
+  jobs (`jobs` table + `GET /api/jobs/{id}`), because one edit takes 80-310 s, a five-scene
+  reel about 22-24 s of CPU, and the agent's Monid presence 25-57 s. The UI polls (3 s /
+  2 s) and reattaches after a reload. Agent enrichment is the one job that can write a
+  partial result: each half records its own error and the job still ends `done` unless
+  both failed, so the UI can say which half is stale.
+- The seven-day plan writes one model call per day (three in flight) and copies each
+  finished day into the job row, which `GET /api/agents/{id}/skill-campaign/stream?jobId=`
+  serves as server-sent events (`stage`, `context`, `outline`, `day`, `saved`, `done`,
+  `failed`). `saved` is emitted before the automatic artwork starts, so the plan is
+  readable while images generate; everything before it is a draft the UI labels as one.
+  The stream polls the job row, so a late or reloaded client replays the run, and
+  `web/lib/api.ts` falls back to the 2.5 s job poll when the stream fails.
 
 Three gateway traps that cost real debugging time: an `openai/gpt-6.x` reply is mostly
 hidden reasoning, so a small `max_tokens` returns `content: ""` with
