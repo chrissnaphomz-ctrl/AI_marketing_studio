@@ -448,32 +448,60 @@ def _run_enrich(job_id: str, agent_id: str, sources: list[str]) -> None:
     }
     failures: list[str] = []
 
-    if "mls" in sources:
-        store.update_job(job_id, "running",
-                         result={"stage": "Pulling closed sales", "progress": 0.1})
-        try:
-            portfolio = agent.portfolio(identity)
-            store.set_agent_mls(agent_id, portfolio, None)
-        except Exception as exc:  # noqa: BLE001 - one half must not kill the other
-            traceback.print_exc()
-            store.set_agent_mls(agent_id, None, str(exc)[:500])
-            failures.append(f"MLS: {exc}")
+    def pull(source: str) -> None:
+        if source == "mls":
+            store.set_agent_mls(agent_id, agent.portfolio(identity), None)
+        else:
+            # `social.presence` runs the configured SearXNG and Monid providers
+            # together. It is deliberately not a fallback chain.
+            store.set_agent_social(agent_id, social.presence(identity), None)
 
-    if "social" in sources:
-        store.update_job(job_id, "running",
-                         result={"stage": "Finding their online presence",
-                                 "progress": 0.4})
-        try:
-            found = social.presence(identity)
-            store.set_agent_social(agent_id, found, None)
-        except Exception as exc:  # noqa: BLE001 - see above
-            traceback.print_exc()
-            store.set_agent_social(agent_id, None, str(exc)[:500])
-            failures.append(f"Presence: {exc}")
+    labels = {"mls": "closed sales", "social": "online presence"}
+    starting = "Pulling " + " and ".join(labels[source] for source in sources)
+    store.update_job(job_id, "running", result={"stage": starting, "progress": 0.05,
+                                                  "agent": agent_payload(row)})
+
+    # The two sources are unrelated network calls. Running them together makes
+    # total time the slower source rather than their sum; each completion is
+    # written to the profile and published immediately for the live UI.
+    with ThreadPoolExecutor(max_workers=len(sources),
+                            thread_name_prefix="agent-enrichment") as pool:
+        pending = {pool.submit(pull, source): source for source in sources}
+        completed_sources: set[str] = set()
+        for completed, future in enumerate(as_completed(pending), 1):
+            source = pending[future]
+            completed_sources.add(source)
+            succeeded = True
+            try:
+                future.result()
+            except Exception as exc:  # noqa: BLE001 - one half must not kill the other
+                succeeded = False
+                traceback.print_exc()
+                if source == "mls":
+                    store.set_agent_mls(agent_id, None, str(exc)[:500])
+                    failures.append(f"MLS: {exc}")
+                else:
+                    store.set_agent_social(agent_id, None, str(exc)[:500])
+                    failures.append(f"Presence: {exc}")
+
+            fresh = store.get_agent(agent_id)
+            remaining = [labels[item] for item in sources if item not in completed_sources]
+            stage = (f"{labels[source].capitalize()} ready" if succeeded else
+                     f"{labels[source].capitalize()} could not be loaded")
+            if remaining:
+                stage += f" · still checking {' and '.join(remaining)}"
+            store.update_job(job_id, "running", result={
+                "stage": stage,
+                "progress": round(0.05 + (0.85 * completed / len(sources)), 3),
+                "agent": agent_payload(fresh) if fresh else None,
+            })
 
     fresh = store.get_agent(agent_id)
     if failures and len(failures) == len(sources):
-        store.update_job(job_id, "failed", error="; ".join(failures)[:500])
+        store.update_job(job_id, "failed",
+                         result={"stage": "Profile sources failed", "progress": 1.0,
+                                 "agent": agent_payload(fresh) if fresh else None},
+                         error="; ".join(failures)[:500])
         return
     store.update_job(job_id, "done", result={
         "stage": "Done", "progress": 1.0,
@@ -1612,6 +1640,12 @@ class SkillCampaignImageRequest(BaseModel):
     quality: str = Field("medium", pattern="^(low|medium|high)$")
 
 
+class SkillCampaignImagesRequest(BaseModel):
+    """Generate every missing non-reel visual in one automatic batch."""
+    refresh: bool = False
+    quality: str = Field("medium", pattern="^(low|medium|high)$")
+
+
 def _skill_settings(body: SkillCampaignRequest | None) -> dict:
     body = body or SkillCampaignRequest()
     settings = {
@@ -1631,7 +1665,8 @@ def get_agent_skill_campaign(agent_id: str) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="agent not found")
     running = store.running_agent_job(agent_id, "skill_campaign")
-    image_job = store.running_agent_job(agent_id, "skill_campaign_image")
+    image_job = (store.running_agent_job(agent_id, "skill_campaign_images") or
+                 store.running_agent_job(agent_id, "skill_campaign_image"))
     image_request = image_job.get("request") if image_job else {}
     return {"campaign": row.get("skill_campaign"),
             "jobId": running["id"] if running else None,
@@ -1987,6 +2022,21 @@ def _skill_image_piece_ids(day: dict) -> list[str]:
     return ["email" if fmt == "email" else "post"]
 
 
+def _skill_media_counts(campaign: dict) -> tuple[int, int]:
+    """Return (required, ready) for all non-reel pieces in a stored plan."""
+    required = ready = 0
+    for day in campaign.get("days") or []:
+        if not isinstance(day, dict):
+            continue
+        existing = {str(item.get("pieceId")) for item in day.get("generatedMedia") or []
+                    if isinstance(item, dict) and item.get("imageUrl")}
+        for piece_id in _skill_image_piece_ids(day):
+            required += 1
+            if piece_id in existing:
+                ready += 1
+    return required, ready
+
+
 _IMAGE_CRAFT = (
     "Typeset the supplied copy exactly. Reproduce every figure, address and date character for "
     "character: never round, rescale, abbreviate or substitute a number, and add no statistic, "
@@ -2202,17 +2252,35 @@ def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
     return asset
 
 
-def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict) -> dict:
-    """Generate every non-reel visual after QA so the saved plan opens ready."""
+def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
+                                  missing_only: bool = False,
+                                  quality: str = "medium",
+                                  progress_start: float = 0.92) -> dict:
+    """Generate every needed non-reel visual and publish each completion.
+
+    A new plan has no assets and generates the whole set. A saved plan uses
+    ``missing_only`` so opening it fills gaps without paying to replace artwork
+    that is already ready.
+    """
     requests: list[dict] = []
+    required_total = 0
+    existing_count = 0
     for day in campaign.get("days") or []:
         if not isinstance(day, dict):
             continue
+        existing = {str(item.get("pieceId")) for item in day.get("generatedMedia") or []
+                    if isinstance(item, dict) and item.get("imageUrl")}
         for piece_id in _skill_image_piece_ids(day):
-            requests.append(_skill_image_request(agent_id, campaign, day, piece_id))
+            required_total += 1
+            if piece_id in existing:
+                existing_count += 1
+                if missing_only:
+                    continue
+            requests.append(_skill_image_request(agent_id, campaign, day, piece_id, quality))
+    ready_before = existing_count if missing_only else 0
     total = len(requests)
     if not total:
-        return {"attempted": 0, "generated": 0, "failures": []}
+        return {"attempted": required_total, "generated": existing_count, "failures": []}
 
     generated: list[dict] = []
     failures: list[dict] = []
@@ -2224,13 +2292,15 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict) ->
                 return False
             status = current.setdefault("mediaGeneration", {})
             status.update({"status": "generating", "automatic": True,
-                           "attempted": total, "generated": len(generated),
+                           "attempted": required_total,
+                           "generated": ready_before + len(generated),
                            "failures": failures, "model": config.IMAGE_MODEL})
             return True
         store.update_agent_skill_campaign(agent_id, mutate)
-        progress = 0.92 + (0.07 * done / total)
+        progress = progress_start + ((0.99 - progress_start) * done / total)
         store.update_job(job_id, "running", result={
-            "stage": f"Creating campaign visuals ({done}/{total})",
+            "stage": (f"Creating campaign visuals "
+                      f"({ready_before + done}/{required_total})"),
             "progress": progress,
             "saved": True,
         })
@@ -2260,12 +2330,73 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict) ->
             return False
         status = current.setdefault("mediaGeneration", {})
         status.update({"status": "ready" if not failures else "partial",
-                       "automatic": True, "attempted": total,
-                       "generated": len(generated), "failures": failures,
+                       "automatic": True, "attempted": required_total,
+                       "generated": ready_before + len(generated),
+                       "failures": failures,
                        "model": config.IMAGE_MODEL, "completedAt": time.time()})
         return True
     store.update_agent_skill_campaign(agent_id, finish)
-    return {"attempted": total, "generated": len(generated), "failures": failures}
+    return {"attempted": required_total,
+            "generated": ready_before + len(generated), "failures": failures}
+
+
+@app.post("/api/agents/{agent_id}/skill-campaign/images")
+def start_skill_campaign_images(agent_id: str,
+                                req: SkillCampaignImagesRequest) -> dict:
+    """Queue all missing plan visuals in one click-free, idempotent batch."""
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    campaign = row.get("skill_campaign")
+    if not isinstance(campaign, dict) or not campaign.get("days"):
+        raise HTTPException(status_code=404, detail="no skill campaign stored for this agent")
+    if store.running_agent_job(agent_id, "skill_campaign"):
+        raise HTTPException(status_code=409, detail="wait for the campaign build to finish")
+
+    running = store.running_agent_job(agent_id, "skill_campaign_images")
+    if running:
+        return {"jobId": running["id"], "status": running["status"], "reused": True}
+    if store.running_agent_job(agent_id, "skill_campaign_image"):
+        raise HTTPException(status_code=409,
+                            detail="a campaign image is already being generated")
+
+    required, ready = _skill_media_counts(campaign)
+    if ready >= required and not req.refresh:
+        return {"status": "done", "cached": True, "campaign": campaign}
+
+    request = {"agentId": agent_id, "refresh": req.refresh, "quality": req.quality,
+               "campaignId": str((campaign.get("campaign") or {}).get("id") or "")}
+    job_id = store.new_job("skill_campaign_images", None, None, request)
+    _spawn(job_id, _run_skill_campaign_images, job_id, agent_id, request)
+    return {"jobId": job_id, "status": "queued"}
+
+
+def _run_skill_campaign_images(job_id: str, agent_id: str, request: dict) -> None:
+    store.update_job(job_id, "running", result={
+        "stage": "Preparing campaign visuals", "progress": 0.02, "saved": True,
+    })
+    row = store.get_agent(agent_id)
+    campaign = (row or {}).get("skill_campaign")
+    if not isinstance(campaign, dict) or not campaign.get("days"):
+        store.update_job(job_id, "failed", error="the campaign could not be found")
+        return
+    current_id = str((campaign.get("campaign") or {}).get("id") or "")
+    if current_id != str(request.get("campaignId") or ""):
+        store.update_job(job_id, "failed", error="the campaign changed before images started")
+        return
+    try:
+        media = _generate_default_skill_media(
+            job_id, agent_id, campaign,
+            missing_only=not bool(request.get("refresh")),
+            quality=str(request.get("quality") or "medium"),
+            progress_start=0.05,
+        )
+        store.update_job(job_id, "done", result={
+            "stage": "Done", "progress": 1.0, "saved": True, "media": media,
+        })
+    except Exception as exc:  # noqa: BLE001 - the job must settle itself
+        traceback.print_exc()
+        store.update_job(job_id, "failed", error=str(exc)[:500])
 
 
 @app.post("/api/agents/{agent_id}/skill-campaign/days/{day_number}/image")
@@ -2279,6 +2410,9 @@ def start_skill_campaign_image(agent_id: str, day_number: int,
         raise HTTPException(status_code=404, detail="no skill campaign stored for this agent")
     if store.running_agent_job(agent_id, "skill_campaign"):
         raise HTTPException(status_code=409, detail="wait for the campaign rebuild to finish")
+    if store.running_agent_job(agent_id, "skill_campaign_images"):
+        raise HTTPException(status_code=409,
+                            detail="the campaign visuals are already being generated")
     day = next((item for item in campaign["days"]
                 if isinstance(item, dict) and item.get("day") == day_number), None)
     if not day:
@@ -2615,11 +2749,8 @@ def edit_photo(photo_id: str, req: EditRequest) -> dict:
     return {"jobId": job_id, "status": "queued"}
 
 
-@app.get("/api/jobs/{job_id}")
-def job(job_id: str) -> dict:
-    record = store.get_job(job_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="job not found")
+def _job_payload(record: dict) -> dict:
+    """Public job shape shared by polling and the live event stream."""
     result = record.get("result")
     if record["status"] == "done" and isinstance(result, dict) and result.get("path"):
         photo = store.get_photo(record["photo_id"]) if record.get("photo_id") else None
@@ -2637,6 +2768,53 @@ def job(job_id: str) -> dict:
         "createdAt": record["created_at"],
         "updatedAt": record["updated_at"],
     }
+
+
+@app.get("/api/jobs/{job_id}")
+def job(job_id: str) -> dict:
+    record = store.get_job(job_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="job not found")
+    return _job_payload(record)
+
+
+@app.get("/api/jobs/{job_id}/stream")
+def stream_job(job_id: str) -> StreamingResponse:
+    """Push every durable job update so long calls can paint the UI as they run."""
+    if not store.get_job(job_id):
+        raise HTTPException(status_code=404, detail="job not found")
+
+    def frame(event: str, data: dict) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    async def stream():
+        last_updated: float | None = None
+        last_ping = time.time()
+        started = time.time()
+        while True:
+            record = store.get_job(job_id)
+            if record is None:
+                yield frame("failed", {"error": "the job could not be found"})
+                return
+            updated = float(record.get("updated_at") or 0)
+            if updated != last_updated:
+                last_updated = updated
+                payload = _job_payload(record)
+                yield frame("job", payload)
+                if record.get("status") in ("done", "failed"):
+                    return
+            if time.time() - started > STREAM_SECONDS:
+                yield frame("end", {"reason": "reconnect"})
+                return
+            if time.time() - last_ping > 10:
+                last_ping = time.time()
+                yield ": ping\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform",
+                                      "X-Accel-Buffering": "no",
+                                      "Connection": "keep-alive"})
 
 
 @app.post("/api/jobs/{job_id}/reset")

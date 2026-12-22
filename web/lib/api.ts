@@ -142,6 +142,11 @@ export const api = {
     return request<Job>(`/api/jobs/${jobId}`);
   },
 
+  /** Live durable updates for any long-running job. */
+  jobStreamUrl(jobId: string) {
+    return `/api/jobs/${encodeURIComponent(jobId)}/stream`;
+  },
+
   makeReel(
     listingId: string,
     body: { photoIds: string[]; format: string; music: string },
@@ -393,6 +398,20 @@ export const api = {
       | { jobId: string; status: string; reused?: boolean }
       | { campaign: SkillCampaign; asset: SkillGeneratedAsset; status: "done"; cached: true }
     >(`${skillBase(agentId)}/days/${day}/image`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+
+  /** Fill every missing non-reel visual automatically; already-ready art is kept. */
+  makeSkillCampaignImages(
+    agentId: string,
+    body: { refresh?: boolean; quality?: "low" | "medium" | "high" } = {},
+  ) {
+    return request<
+      | { jobId: string; status: string; reused?: boolean }
+      | { campaign: SkillCampaign; status: "done"; cached: true }
+    >(`${skillBase(agentId)}/images`, {
       method: "POST",
       body: JSON.stringify(body),
     });

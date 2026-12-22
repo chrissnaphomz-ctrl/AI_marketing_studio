@@ -150,7 +150,10 @@ class RouteTests(unittest.TestCase):
 
     def _drop_jobs(self):
         connection = sqlite3.connect(self.config.DB_PATH)
-        connection.execute("DELETE FROM jobs WHERE kind IN ('skill_campaign', 'skill_campaign_image')")
+        connection.execute(
+            "DELETE FROM jobs WHERE kind IN "
+            "('skill_campaign', 'skill_campaign_image', 'skill_campaign_images')"
+        )
         connection.commit()
         connection.close()
 
@@ -254,6 +257,51 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(asset["pieceId"], "static")
             self.assertEqual(asset["model"], self.config.IMAGE_MODEL)
             self.assertTrue(asset["imageUrl"].endswith("/day-1/static.png"))
+        finally:
+            self.store.set_agent_skill_campaign(
+                self.agent_id, fixture_campaign(self.agent_id)
+            )
+            self._drop_jobs()
+
+    def test_missing_visuals_are_generated_as_one_automatic_batch(self):
+        from unittest.mock import patch
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        try:
+            with patch.object(self.app_module, "_spawn") as spawn:
+                response = self.client.post(
+                    f"/api/agents/{self.agent_id}/skill-campaign/images",
+                    json={"quality": "low"},
+                )
+            self.assertEqual(response.status_code, 200)
+            job_id = response.json()["jobId"]
+            spawn.assert_called_once()
+
+            attached = self.client.get(
+                f"/api/agents/{self.agent_id}/skill-campaign"
+            ).json()
+            self.assertEqual(attached["imageJobId"], job_id)
+            self.assertIsNone(attached["imageDay"])
+
+            request = self.store.get_job(job_id)["request"]
+            with patch.object(self.app_module.gateway, "generate_image", return_value=png) as generate:
+                self.app_module._run_skill_campaign_images(
+                    job_id, self.agent_id, request
+                )
+            self.assertEqual(generate.call_count, 1)
+            job = self.store.get_job(job_id)
+            self.assertEqual(job["status"], "done")
+            campaign = self.store.get_agent(self.agent_id)["skill_campaign"]
+            self.assertEqual(campaign["mediaGeneration"]["status"], "ready")
+            self.assertEqual(campaign["mediaGeneration"]["generated"], 1)
+
+            cached = self.client.post(
+                f"/api/agents/{self.agent_id}/skill-campaign/images", json={}
+            )
+            self.assertEqual(cached.status_code, 200)
+            self.assertTrue(cached.json()["cached"])
         finally:
             self.store.set_agent_skill_campaign(
                 self.agent_id, fixture_campaign(self.agent_id)

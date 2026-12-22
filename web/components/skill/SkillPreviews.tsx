@@ -17,6 +17,7 @@ type DayTab = "preview" | "captions" | "media" | "strategy";
 
 type ImageGeneration = {
   imageBusy: { day: number; pieceId: string } | null;
+  automaticImages: boolean;
   imageStage: string | null;
   imageError: string | null;
   onGenerateImage: (day: number, pieceId: string, refresh: boolean) => void;
@@ -153,7 +154,8 @@ function PlaceholderMedia({
 }) {
   const asset = day && pieceId ? assetFor(day, pieceId) : undefined;
   const thisBusy = Boolean(day && pieceId && generation?.imageBusy?.day === day.day && generation.imageBusy.pieceId === pieceId);
-  const anyBusy = Boolean(generation?.imageBusy);
+  const automatic = Boolean(generation?.automaticImages);
+  const anyBusy = Boolean(generation?.imageBusy) || automatic;
   const returned = asset?.width && asset?.height ? asset.width / asset.height : null;
   // A slot that names a shape sizes to the image the gateway actually returned, so the
   // artwork is never cropped to a strip; a slot without one (the story frame inside a
@@ -204,14 +206,15 @@ function PlaceholderMedia({
           {label || "Media direction will appear here."}
         </p>
         {generation && day && pieceId && (
-          <button
-            type="button"
-            disabled={anyBusy}
-            onClick={() => generation.onGenerateImage(day.day, pieceId, false)}
-            className="btn btn-primary mt-3 h-9 px-3 text-meta"
-          >
-            {thisBusy ? (generation.imageStage ?? "Generating…") : anyBusy ? "Another image is generating" : "Generate with GPT Image"}
-          </button>
+          <p className="mt-3 text-meta font-medium text-accentsoft" role="status">
+            {automatic
+              ? (generation.imageStage ?? "Queued for GPT Image automatically…")
+              : thisBusy
+                ? (generation.imageStage ?? "Generating…")
+                : anyBusy
+                  ? "GPT Image is finishing another visual…"
+                  : "GPT Image will generate this automatically."}
+          </p>
         )}
       </div>
     </div>
@@ -223,6 +226,7 @@ export function DayWorkspace({
   campaign,
   agent,
   imageBusy,
+  automaticImages,
   imageStage,
   imageError,
   onGenerateImage,
@@ -253,7 +257,7 @@ export function DayWorkspace({
         {tab === "preview" && (
           <>
             {imageError && <p role="alert" className="mb-3 rounded-control border border-bad/35 bg-bad/[0.06] px-3 py-2 text-meta text-bad">{imageError}</p>}
-            <ContentPreview day={day} agent={agent} generation={{ imageBusy, imageStage, imageError, onGenerateImage }} />
+            <ContentPreview day={day} agent={agent} generation={{ imageBusy, automaticImages, imageStage, imageError, onGenerateImage }} />
           </>
         )}
         {tab === "captions" && <CaptionWorkspace day={day} agent={agent} />}
@@ -483,7 +487,7 @@ function StoryMedia({
   const pieceId = `frame-${frame.n || index + 1}`;
   const asset = assetFor(day, pieceId);
   const thisBusy = Boolean(generation.imageBusy?.day === day.day && generation.imageBusy.pieceId === pieceId);
-  const anyBusy = Boolean(generation.imageBusy);
+  const anyBusy = Boolean(generation.imageBusy) || generation.automaticImages;
 
   const caption = (
     <>

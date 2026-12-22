@@ -395,6 +395,8 @@ function ProfileView({
   const [stage, setStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const source = useRef<EventSource | null>(null);
+  const streamFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The dossier is its own job and its own poll: it costs nothing to run, so it
   // runs on demand and can be rebuilt without re-buying the presence scrape.
@@ -402,36 +404,76 @@ function ProfileView({
   const [dossierStage, setDossierStage] = useState<string | null>(null);
   const [dossierError, setDossierError] = useState<string | null>(null);
   const dossierTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const dossierSource = useRef<EventSource | null>(null);
+  const dossierFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const stop = useCallback(() => {
     if (timer.current) clearInterval(timer.current);
     timer.current = null;
+    source.current?.close();
+    source.current = null;
+    if (streamFallback.current) clearTimeout(streamFallback.current);
+    streamFallback.current = null;
     setRunning(false);
     setStage(null);
   }, []);
 
-  // Same 3 s poll the photo editor uses for its longer jobs. Shared so a job
-  // adopted after a reload follows one code path rather than two.
+  // Enrichment publishes the whole profile after each source settles. Apply
+  // those partial snapshots immediately so closed sales can appear while the
+  // slower public-web lookup is still running.
   const watch = useCallback((jobId: string) => {
     setRunning(true);
-    timer.current = setInterval(async () => {
-      try {
-        const job = await api.job(jobId);
-        const result = job.result as { stage?: string; agent?: AgentPayload } | null;
-        if (result?.stage) setStage(result.stage);
-        if (job.status === "done") {
-          stop();
-          const fresh = result?.agent ?? (await api.currentAgent()).agent;
-          if (fresh) onUpdate(fresh);
-        } else if (job.status === "failed") {
-          stop();
-          setError(job.error ?? "Enrichment failed.");
-        }
-      } catch {
+    const consume = async (job: Awaited<ReturnType<typeof api.job>>) => {
+      const result = job.result as { stage?: string; agent?: AgentPayload } | null;
+      if (result?.stage) setStage(result.stage);
+      if (result?.agent) onUpdate(result.agent);
+      if (job.status === "done") {
         stop();
-        setError("Lost track of the job. Refresh the page.");
+        if (!result?.agent) {
+          const fresh = (await api.currentAgent()).agent;
+          if (fresh) onUpdate(fresh);
+        }
+      } else if (job.status === "failed") {
+        stop();
+        setError(job.error ?? "Enrichment failed.");
       }
-    }, 3000);
+    };
+    const poll = () => {
+      if (timer.current) return;
+      timer.current = setInterval(async () => {
+        try {
+          await consume(await api.job(jobId));
+        } catch {
+          stop();
+          setError("Lost track of the job. Refresh the page.");
+        }
+      }, 1500);
+    };
+    if (typeof window.EventSource !== "function") {
+      poll();
+      return;
+    }
+    source.current?.close();
+    const events = new EventSource(api.jobStreamUrl(jobId));
+    source.current = events;
+    let received = false;
+    events.addEventListener("job", (event) => {
+      received = true;
+      if (streamFallback.current) clearTimeout(streamFallback.current);
+      streamFallback.current = null;
+      try {
+        void consume(JSON.parse((event as MessageEvent<string>).data));
+      } catch {
+        // A later durable frame contains the complete current state.
+      }
+    });
+    streamFallback.current = setTimeout(() => {
+      if (!received) {
+        events.close();
+        source.current = null;
+        poll();
+      }
+    }, 10000);
   }, [onUpdate, stop]);
 
   const enrich = useCallback(async () => {
@@ -450,6 +492,10 @@ function ProfileView({
   const stopDossier = useCallback(() => {
     if (dossierTimer.current) clearInterval(dossierTimer.current);
     dossierTimer.current = null;
+    dossierSource.current?.close();
+    dossierSource.current = null;
+    if (dossierFallback.current) clearTimeout(dossierFallback.current);
+    dossierFallback.current = null;
     setDossierRunning(false);
     setDossierStage(null);
   }, []);
@@ -458,24 +504,57 @@ function ProfileView({
   // finishing an enrichment update state the same way.
   const watchDossier = useCallback((jobId: string) => {
     setDossierRunning(true);
-    dossierTimer.current = setInterval(async () => {
-      try {
-        const job = await api.job(jobId);
-        const result = job.result as { stage?: string; agent?: AgentPayload } | null;
-        if (result?.stage) setDossierStage(result.stage);
-        if (job.status === "done") {
-          stopDossier();
-          const fresh = result?.agent ?? (await api.currentAgent()).agent;
-          if (fresh) onUpdate(fresh);
-        } else if (job.status === "failed") {
-          stopDossier();
-          setDossierError(job.error ?? "The public record could not be built.");
-        }
-      } catch {
+    const consume = async (job: Awaited<ReturnType<typeof api.job>>) => {
+      const result = job.result as { stage?: string; agent?: AgentPayload } | null;
+      if (result?.stage) setDossierStage(result.stage);
+      if (result?.agent) onUpdate(result.agent);
+      if (job.status === "done") {
         stopDossier();
-        setDossierError("Lost track of the job. Refresh the page.");
+        if (!result?.agent) {
+          const fresh = (await api.currentAgent()).agent;
+          if (fresh) onUpdate(fresh);
+        }
+      } else if (job.status === "failed") {
+        stopDossier();
+        setDossierError(job.error ?? "The public record could not be built.");
       }
-    }, 2000);
+    };
+    const poll = () => {
+      if (dossierTimer.current) return;
+      dossierTimer.current = setInterval(async () => {
+        try {
+          await consume(await api.job(jobId));
+        } catch {
+          stopDossier();
+          setDossierError("Lost track of the job. Refresh the page.");
+        }
+      }, 1500);
+    };
+    if (typeof window.EventSource !== "function") {
+      poll();
+      return;
+    }
+    dossierSource.current?.close();
+    const events = new EventSource(api.jobStreamUrl(jobId));
+    dossierSource.current = events;
+    let received = false;
+    events.addEventListener("job", (event) => {
+      received = true;
+      if (dossierFallback.current) clearTimeout(dossierFallback.current);
+      dossierFallback.current = null;
+      try {
+        void consume(JSON.parse((event as MessageEvent<string>).data));
+      } catch {
+        // A later durable frame contains the complete current state.
+      }
+    });
+    dossierFallback.current = setTimeout(() => {
+      if (!received) {
+        events.close();
+        dossierSource.current = null;
+        poll();
+      }
+    }, 10000);
   }, [onUpdate, stopDossier]);
 
   const buildDossier = useCallback(async (refresh: boolean) => {
@@ -520,6 +599,10 @@ function ProfileView({
   useEffect(() => () => {
     if (timer.current) clearInterval(timer.current);
     if (dossierTimer.current) clearInterval(dossierTimer.current);
+    source.current?.close();
+    dossierSource.current?.close();
+    if (streamFallback.current) clearTimeout(streamFallback.current);
+    if (dossierFallback.current) clearTimeout(dossierFallback.current);
   }, []);
 
   const p = agent.portfolio;

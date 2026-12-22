@@ -295,11 +295,15 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
   const [error, setError] = useState<string | null>(null);
   const [failure, setFailure] = useState<SkillCampaign["qa"] | null>(null);
   const [imageBusy, setImageBusy] = useState<{ day: number; pieceId: string } | null>(null);
+  const [automaticImages, setAutomaticImages] = useState(false);
   const [imageStage, setImageStage] = useState<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const active = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const imageSource = useRef<EventSource | null>(null);
+  const imageIdle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoImageCampaign = useRef<string | null>(null);
   const source = useRef<EventSource | null>(null);
   const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -318,6 +322,15 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
     if (idle.current) {
       clearTimeout(idle.current);
       idle.current = null;
+    }
+  }, []);
+
+  const closeImageStream = useCallback(() => {
+    imageSource.current?.close();
+    imageSource.current = null;
+    if (imageIdle.current) {
+      clearTimeout(imageIdle.current);
+      imageIdle.current = null;
     }
   }, []);
 
@@ -474,36 +487,80 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
     };
   }, [agent.id, closeStream, poll, refreshStored]);
 
-  const watchImage = useCallback((jobId: string, day: number, pieceId: string) => {
-    setImageBusy({ day, pieceId });
+  const watchImage = useCallback((jobId: string, day?: number, pieceId?: string) => {
+    const automatic = !(day && pieceId);
+    setAutomaticImages(automatic);
+    setImageBusy(day && pieceId ? { day, pieceId } : null);
     setImageError(null);
-    async function poll() {
-      try {
-        const job = await api.job(jobId);
-        if (!active.current) return;
-        if (job.status === "failed") {
-          setImageBusy(null);
-          setImageStage(null);
-          setImageError(job.error || "The image could not be generated.");
-          return;
-        }
-        if (job.status === "done") {
-          setImageBusy(null);
-          setImageStage(null);
-          apply(await api.skillCampaign(agent.id));
-          return;
-        }
-        setImageStage(job.result?.stage ?? "Generating artwork");
-        imageTimer.current = setTimeout(poll, POLL_MS);
-      } catch (exc) {
-        if (!active.current) return;
+    const settle = async (job: Awaited<ReturnType<typeof api.job>>) => {
+      if (!active.current) return;
+      if (job.status === "failed") {
+        closeImageStream();
         setImageBusy(null);
+        setAutomaticImages(false);
         setImageStage(null);
-        setImageError(exc instanceof Error ? exc.message : String(exc));
+        setImageError(job.error || "The campaign visuals could not be generated.");
+        return;
       }
+      if (job.status === "done") {
+        closeImageStream();
+        setImageBusy(null);
+        setAutomaticImages(false);
+        setImageStage(null);
+        await refreshStored();
+        return;
+      }
+      setImageStage(job.result?.stage ?? "Generating artwork");
+      if (automatic && job.result?.stage?.startsWith("Creating campaign visuals")) {
+        await refreshStored();
+      }
+    };
+    const poll = () => {
+      if (imageTimer.current) return;
+      async function tick() {
+        imageTimer.current = null;
+        try {
+          const job = await api.job(jobId);
+          await settle(job);
+          if (job.status !== "done" && job.status !== "failed" && active.current) {
+            imageTimer.current = setTimeout(tick, POLL_MS);
+          }
+        } catch (exc) {
+          if (!active.current) return;
+          setImageBusy(null);
+          setAutomaticImages(false);
+          setImageStage(null);
+          setImageError(exc instanceof Error ? exc.message : String(exc));
+        }
+      }
+      void tick();
+    };
+    if (typeof window.EventSource !== "function") {
+      poll();
+      return;
     }
-    void poll();
-  }, [agent.id, apply]);
+    closeImageStream();
+    const events = new EventSource(api.jobStreamUrl(jobId));
+    imageSource.current = events;
+    let received = false;
+    events.addEventListener("job", (event) => {
+      received = true;
+      if (imageIdle.current) clearTimeout(imageIdle.current);
+      imageIdle.current = null;
+      try {
+        void settle(JSON.parse((event as MessageEvent<string>).data));
+      } catch {
+        // The next durable job frame contains the complete state.
+      }
+    });
+    imageIdle.current = setTimeout(() => {
+      if (!received) {
+        events.close();
+        imageSource.current = null;
+        poll();
+      }
+    }, 10000);
+  }, [closeImageStream, refreshStored]);
 
   useEffect(() => {
     active.current = true;
@@ -513,8 +570,11 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
         if (!active.current) return;
         apply(data);
         if (data.jobId) watch(data.jobId);
-        if (data.imageJobId && data.imageDay && data.imagePieceId) {
-          watchImage(data.imageJobId, data.imageDay, data.imagePieceId);
+        if (data.imageJobId) {
+          if (!data.imageDay || !data.imagePieceId) {
+            autoImageCampaign.current = data.campaign?.campaign.id ?? null;
+          }
+          watchImage(data.imageJobId, data.imageDay ?? undefined, data.imagePieceId ?? undefined);
         }
       } catch (exc) {
         if (active.current) setError(exc instanceof Error ? exc.message : String(exc));
@@ -524,10 +584,11 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
     return () => {
       active.current = false;
       closeStream();
+      closeImageStream();
       if (timer.current) clearTimeout(timer.current);
       if (imageTimer.current) clearTimeout(imageTimer.current);
     };
-  }, [agent.id, apply, closeStream, watch, watchImage]);
+  }, [agent.id, apply, closeImageStream, closeStream, watch, watchImage]);
 
   function toggleComplete(day: number) {
     if (!campaign) return;
@@ -587,6 +648,38 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
     }
   }
 
+  // Opening any saved plan automatically fills every missing non-reel slot.
+  // The endpoint is idempotent, and the campaign id guard prevents rerenders
+  // from starting the same paid batch twice.
+  useEffect(() => {
+    if (!campaign || running || automaticImages || imageBusy) return;
+    const media = campaign.mediaGeneration;
+    if (media?.status === "ready" && media.generated >= media.attempted) return;
+    const campaignId = campaign.campaign.id;
+    if (autoImageCampaign.current === campaignId) return;
+    autoImageCampaign.current = campaignId;
+    setAutomaticImages(true);
+    setImageStage("Queuing every missing visual with GPT Image");
+    setImageError(null);
+    api.makeSkillCampaignImages(agent.id, { quality: "medium" })
+      .then((result) => {
+        if (!active.current) return;
+        if ("jobId" in result && result.jobId) {
+          watchImage(result.jobId);
+        } else if ("campaign" in result) {
+          setCampaign(result.campaign);
+          setAutomaticImages(false);
+          setImageStage(null);
+        }
+      })
+      .catch((exc) => {
+        if (!active.current) return;
+        setAutomaticImages(false);
+        setImageStage(null);
+        setImageError(exc instanceof Error ? exc.message : String(exc));
+      });
+  }, [agent.id, automaticImages, campaign, imageBusy, running, watchImage]);
+
   /** The outline in day order, with each day's copy slotted in as the stream delivers it. */
   const draftTimeline = useMemo(() => {
     const written = new Map(draftDays.map((day) => [day.day, day]));
@@ -617,7 +710,16 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
         </div>
       )}
 
-      {campaign && <CampaignHeader campaign={campaign} completed={completed} running={running} onBuild={() => void build(true)} agentId={agent.id} />}
+      {campaign && <CampaignHeader campaign={campaign} completed={completed} running={running || automaticImages} onBuild={() => void build(true)} agentId={agent.id} />}
+
+      {campaign && automaticImages && (
+        <div className="border-b border-line/70 px-4 py-3 sm:px-6" role="status" aria-live="polite">
+          <p className="text-meta font-medium text-accentsoft">
+            {imageStage ?? "Generating all missing campaign visuals with GPT Image…"}
+          </p>
+          <p className="mt-1 text-eyebrow text-muted">Each finished visual appears here automatically.</p>
+        </div>
+      )}
 
       {error && <div className="px-4 py-3 sm:px-6"><Alert tone="bad">{error}</Alert></div>}
 
@@ -704,6 +806,7 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
             campaign={campaign}
             agent={agent}
             imageBusy={imageBusy}
+            automaticImages={automaticImages}
             imageStage={imageStage}
             imageError={imageError}
             onGenerateImage={generateImage}
