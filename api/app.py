@@ -485,9 +485,9 @@ def _run_enrich(job_id: str, agent_id: str, sources: list[str]) -> None:
 def agent_dossier(agent_id: str, req: DossierRequest) -> dict:
     """Queue the cited public-record write-up.
 
-    Free where presence is billed: it reads SearXNG and public pages, so it can
-    be refreshed as often as wanted. It is still a job, because six searches and
-    eight page reads plus two model passes take 40-90 s.
+    It searches through the API's configured provider and reads public pages.
+    It is still a job, because six searches and eight page reads plus two model
+    passes take 40-90 s.
     """
     row = store.get_agent(agent_id)
     if not row:

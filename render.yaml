@@ -17,8 +17,6 @@ services:
         sync: false
       - key: MONID_API_KEY
         sync: false
-      # A free Render web service cannot receive private-network traffic, so
-      # use its public hostname. config.py adds the https:// scheme.
       - key: SEARXNG_URL
         fromService:
           type: web

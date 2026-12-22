@@ -2,10 +2,10 @@
 
 A tool that turns an MLS listing — given as a `listing_id` or a street `address` — into a complete listing dataset, its photo set, marketing-oriented edited images, and a short video reel cut from the photos.
 
-The agent profile is backed by a keyless, self-hosted MCP search path: SearXNG
-for metasearch and the official MCP Fetch server for readable page extraction.
-There is no HTTP route for it — the dossier and the online-presence checks call
-it inside their own jobs and keep only claims that a fetched page supports.
+The agent profile searches SearXNG and Monid in parallel and merges their results.
+The official MCP Fetch server handles readable page extraction. There is no
+public research route — profile jobs keep only claims that a fetched page
+supports.
 
 It is being built from two reference products: the "Studio" flow at `https://snappy-agents-ten.vercel.app/#/studio` and the image generation service at `https://gen.trysnaphomz.com/`.
 
@@ -50,7 +50,7 @@ Credentials come from the process environment or `.env` files. Both scripts shar
 | `REALESTATE_IMAGE_TOKEN` | Bearer token for `imagecdn.realty.dev` — a separate credential from `REAPI_KEY` |
 | `API_TEST_KEY` | `Authorization: Bearer` for the `api.freeaiapikey.com` gateway, which serves `gpt-image-2` for image editing |
 | `MONID_API_KEY` | Agent-profile web discovery and structured social, LinkedIn and ads enrichment |
-| `SEARXNG_URL` | Optional self-hosted, keyless metasearch used through MCP; Docker Compose and the Render Blueprint supply it automatically |
+| `SEARXNG_URL` | SearXNG metasearch used through MCP; Docker Compose and the Render Blueprint supply it automatically |
 | `SNAPHOMZ_API_KEY_IMAGE` | Unused since the 2026-12-05 rewrite; was `x-goog-api-key` for Gemini ([ADR-001](docs/DECISIONS.md#adr-001-image-editor-provider-openai--gemini)) |
 
 Fetch a listing, its photos, and the summary. Run from the repo root and pass `--out-dir .` so artifacts land in `image_test/`:

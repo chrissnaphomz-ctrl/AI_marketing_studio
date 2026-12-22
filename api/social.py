@@ -488,17 +488,17 @@ def _monid_search_results(query: str) -> list[dict]:
 
 
 def _mcp_search_results(query: str) -> list[dict]:
-    """Keyless results from the local SearXNG MCP server."""
+    """Merged results from the MCP search providers."""
     try:
         raw = research_mcp.search_web_sync(query, 10)
     except Exception as exc:  # noqa: BLE001 — normalized for provider fallback
-        raise SocialError(f"self-hosted MCP search failed: {exc}") from exc
+        raise SocialError(f"MCP web search failed: {exc}") from exc
     return [
         {
             "url": item.get("url"),
             "title": item.get("title"),
             "description": item.get("snippet") or "",
-            "_source": "mcp/searxng",
+            "_source": "mcp/" + "+".join(item.get("engines") or ["research"]),
         }
         for item in raw
         if isinstance(item.get("url"), str)
@@ -534,8 +534,8 @@ def _merge_search_results(groups: list[list[dict]]) -> list[dict]:
 
 
 def _search_results(query: str) -> list[dict]:
-    """Search Monid and local MCP/SearXNG, tolerating one outage."""
-    providers = [_monid_search_results, _mcp_search_results]
+    """Search Monid and SearXNG in parallel through the MCP merger."""
+    providers = [_mcp_search_results]
     groups: list[list[dict]] = []
     errors: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(providers)) as pool:

@@ -5,9 +5,9 @@ answers the wider question a person asks before working with an agent: what is
 publicly on the record about them — brokerage and team, licensing, press,
 reviews, transaction history, and anything else a search turns up.
 
-Cheap by design: the only network spend is the free self-hosted SearXNG (via
-the local MCP server) and page fetches. No Monid call is made, so a dossier
-costs $0 beyond the gateway tokens for the write-up.
+Search stays inside the API service: local Compose uses self-hosted SearXNG,
+while hosted deployments use Monid. Page fetches and the model-written summary
+run through the same MCP toolbox in either environment.
 
 Two rules carried over from `social.py`, because both are about honesty rather
 than plumbing:

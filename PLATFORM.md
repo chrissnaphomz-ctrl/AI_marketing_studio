@@ -146,7 +146,7 @@ and the Render Blueprint set it automatically); `MONID_BASE_URL`
 The public-record work runs on two local MCP servers rather than a search
 subscription; there is no HTTP route for it:
 
-- `search.web_search` — the bundled MCP server over self-hosted SearXNG;
+- `search.web_search` — SearXNG and hosted Monid in parallel, merged by URL;
 - `fetch.fetch` — the official open-source `mcp-server-fetch`, launched over
   stdio for each session and respecting robots.txt and private-IP protections.
 
@@ -155,8 +155,8 @@ need evidence call it inside their own jobs: `api/dossier.py` (the cited
 public-record profile) and the presence checks in `api/social.py`. Searches
 return snippets only, so a claim needs a fetched page behind it, and page text
 is treated as untrusted evidence rather than instructions. Compose starts
-SearXNG on `127.0.0.1:8888`; the Render Blueprint creates a free search web
-service; a non-Compose run can set `SEARXNG_URL`.
+SearXNG on `127.0.0.1:8888`; the Render Blueprint creates the hosted search
+service and wires its hostname into the API.
 Additional operator-trusted stdio or Streamable HTTP MCP servers can be supplied
 through `AMS_MCP_SERVERS` as a JSON array.
 
@@ -321,9 +321,9 @@ still ends `done` as long as one half succeeded.
 **Public record (`api/dossier.py`).** A second, separate job writes a cited
 profile of the agent from public pages: summary, brokerage and team, licensing,
 public mentions, reviews, track record, digital presence, and an explicit
-"Not established" section. It is **free** — six SearXNG queries, up to 14 page
-reads and two model passes over the gateway, no Monid call — so it can be rebuilt
-without re-buying the presence scrape. `POST /api/agents/{id}/dossier` starts it,
+"Not established" section. It uses six provider searches, up to 14 page reads
+and two model passes; SearXNG and Monid both contribute search results.
+`POST /api/agents/{id}/dossier` starts it,
 `{refresh: true}` forces a rebuild, and without that flag a stored dossier is
 returned instead of re-running. It is a job (40–90 s) and reattaches after a
 reload through `dossierJob` on `GET /api/agents/current`, the same way

@@ -61,7 +61,7 @@ def _extra_servers() -> list[tuple[str, object]]:
 
 
 class MCPToolbox:
-    """One research session across the keyless local MCP servers."""
+    """One research session across the API's search and page-fetch tools."""
 
     def __init__(self) -> None:
         self._stack = AsyncExitStack()

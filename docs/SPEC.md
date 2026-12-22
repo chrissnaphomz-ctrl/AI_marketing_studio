@@ -334,9 +334,9 @@ Austin agent. Fetching is SSRF-guarded (resolved-address check, redirects follow
 by hand, max 5), with a 15 s timeout and a 2 MB HTML cap. Discovery is the cheap
 route only: `discover_handles()` searches the web for the agent's own site and
 reads whatever it links to, plus identity-cross-checked searches for Instagram,
-TikTok and Facebook. Monid/context.dev is always queried; when
-the self-hosted SearXNG MCP tool is queried in parallel and URL-deduplicated
-into the same candidate set. LinkedIn prefers Monid's
+TikTok and Facebook. Monid/context.dev and the hosted SearXNG MCP tool are
+queried in parallel and URL-deduplicated into the same candidate set. LinkedIn
+prefers Monid's
 structured actor and uses the verified web search as a fallback.
 An exact full name, a name-bearing handle and professional/brokerage/location
 context can attribute a result without a phone in the snippet; a matching phone
@@ -394,7 +394,8 @@ also only via mocks. The reel footer and the copy agent block with a confirmed
 profile are wired but no post-change reel render is recorded. `/profile` at
 390 px was not measured. `MONID_API_KEY` is declared in `render.yaml` and
 `docker-compose.yml`, but no deploy has been run with it provisioned. The
-Render Blueprint also creates SearXNG as the keyless discovery fallback.
+hosted API uses that same Monid connection for public-record search; local
+Compose can use SearXNG first.
 
 ## 5. Command contracts
 
@@ -458,7 +459,7 @@ scripts share one precedence rule.
 **MCP search.** There is no research endpoint; the two features that need
 public evidence call the MCP toolbox inside their own jobs — `api/dossier.py`
 for the cited profile and the presence checks in `api/social.py`. The default
-catalog is `search.web_search` (self-hosted SearXNG) plus `fetch.fetch`
+catalog is `search.web_search` (parallel SearXNG and Monid, merged by URL) plus `fetch.fetch`
 (official MCP Fetch server over stdio). Search snippets cannot be cited as
 evidence: a page has to be fetched, comparisons need at least two when
 possible, paginated chunks of one URL are merged, and only source IDs backed by

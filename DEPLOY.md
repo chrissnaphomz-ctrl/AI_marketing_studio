@@ -6,8 +6,8 @@ The app runs as three services:
   browser only talks to the frontend origin.
 - `api`: FastAPI backend with `ffmpeg`. On the free deployment, SQLite,
   downloaded listing photos, edits, and rendered reels use temporary storage.
-- `search`: SearXNG metasearch used by online-presence discovery and the cited
-  public record when the paid Monid search is unavailable.
+- `search`: SearXNG metasearch used by social discovery and the cited public
+  record; the API queries it and Monid in parallel and merges both result sets.
 
 ## Quick local production check
 
@@ -22,9 +22,9 @@ run. It is declared in `render.yaml` and forwarded by `docker-compose.yml` like
 the other three, but it is a separate secret — a deployment that has not had it
 entered yet still searches the MLS and pulls closed sales, while presence fails
 with its own error line naming the missing key.
-The public-record path has no search subscription: it uses a self-hosted SearXNG
-instance plus the official open-source MCP Fetch server. Docker Compose includes
-SearXNG, and the Render Blueprint creates and wires the same service.
+The public-record path searches SearXNG and Monid in parallel, deduplicates the
+combined URLs, and reads pages through the official open-source MCP Fetch
+server.
 
 Open <http://localhost:3000>. The API health endpoint is available directly at
 <http://localhost:8000/api/health>.
@@ -35,7 +35,8 @@ Open <http://localhost:3000>. The API health endpoint is available directly at
 2. In Render, choose **New > Blueprint** and select the repository.
 3. Render reads `render.yaml`. Enter `REAPI_KEY`, `REALESTATE_IMAGE_TOKEN`,
    `API_TEST_KEY` and `MONID_API_KEY` when prompted, then apply the Blueprint.
-   Skipping the last one only disables online presence.
+   Skipping the last one disables structured social metrics and the Monid search
+   provider.
 4. Open the URL for `ai-marketing-studio-web` after all three services are live.
 
 All three services use Render's free plan. No payment is required, but the free
