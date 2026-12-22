@@ -393,7 +393,8 @@ catalog and was never probed. `MLS_PLAN_REQUIRED` / `AUTH_SCOPE_UNAUTHORIZED`,
 also only via mocks. The reel footer and the copy agent block with a confirmed
 profile are wired but no post-change reel render is recorded. `/profile` at
 390 px was not measured. `MONID_API_KEY` is declared in `render.yaml` and
-`docker-compose.yml`, but no deploy has been run with it provisioned.
+`docker-compose.yml`, but no deploy has been run with it provisioned. The
+Render Blueprint also creates SearXNG as the keyless discovery fallback.
 
 ## 5. Command contracts
 

@@ -137,7 +137,7 @@ Credentials come from the repo-root `.env` via `env_config.py`: `REAPI_KEY`
 (MLS, both v2 and v3), `REALESTATE_IMAGE_TOKEN` (photo CDN), `API_TEST_KEY`
 (gateway), `MONID_API_KEY` (agent presence). Optional: `SEARXNG_URL` points to
 the free self-hosted metasearch used by the local MCP research server (Compose
-sets it automatically); `MONID_BASE_URL`
+and the Render Blueprint set it automatically); `MONID_BASE_URL`
 (defaults to `https://api.monid.ai`) and `AMS_PAID_LOG_DIR` (defaults to
 `data/paid-calls/`).
 
@@ -155,7 +155,8 @@ need evidence call it inside their own jobs: `api/dossier.py` (the cited
 public-record profile) and the presence checks in `api/social.py`. Searches
 return snippets only, so a claim needs a fetched page behind it, and page text
 is treated as untrusted evidence rather than instructions. Compose starts
-SearXNG on `127.0.0.1:8888`; a non-Compose run can set `SEARXNG_URL`.
+SearXNG on `127.0.0.1:8888`; the Render Blueprint creates a free search web
+service; a non-Compose run can set `SEARXNG_URL`.
 Additional operator-trusted stdio or Streamable HTTP MCP servers can be supplied
 through `AMS_MCP_SERVERS` as a JSON array.
 

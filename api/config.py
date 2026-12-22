@@ -61,7 +61,16 @@ MONID_TIMEOUT_S = int(os.environ.get("AMS_AGENT_TIMEOUT", "180"))
 
 # Free, self-hosted search stack. SearXNG supplies metasearch without an API
 # subscription; page reading is provided by the official MCP Fetch server.
-SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888").rstrip("/")
+#
+# Render's service reference gives us a hostname (not a URL). Keep local
+# hostnames on plain HTTP, but use TLS for an external onrender.com hostname so
+# a free web service can wake and receive the request through Render's edge.
+_searxng_address = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888").strip()
+if "://" not in _searxng_address:
+    _searxng_scheme = "https" if _searxng_address.endswith(".onrender.com") else "http"
+    _searxng_address = f"{_searxng_scheme}://{_searxng_address}"
+SEARXNG_URL = _searxng_address.rstrip("/")
+RESEARCH_TIMEOUT_S = max(5, int(os.environ.get("AMS_RESEARCH_TIMEOUT", "75")))
 # Still the model the cited writers use (marketing, dossier, campaign planning).
 RESEARCH_MODEL = os.environ.get("AMS_RESEARCH_MODEL", "anthropic/claude-sonnet-5.5")
 

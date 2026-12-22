@@ -11,7 +11,7 @@ It is being built from two reference products: the "Studio" flow at `https://sna
 
 **Status: early prototype.** The MLS data pipeline, photo download, image editing and video reel rendering all work; the MLS and edit paths are verified against live data, and the reel renderer against a real listing's downloaded photos. The platform lives in `api/` (FastAPI + SQLite) and `web/` (Next.js); [PLATFORM.md](PLATFORM.md) has the run instructions and the scripts under `image_test/` remain the reference for the MLS and edit contracts.
 
-For a production-style local run or a two-service Render deployment, see
+For a production-style local run or a three-service Render deployment, see
 [DEPLOY.md](DEPLOY.md).
 
 ## How it works
@@ -50,7 +50,7 @@ Credentials come from the process environment or `.env` files. Both scripts shar
 | `REALESTATE_IMAGE_TOKEN` | Bearer token for `imagecdn.realty.dev` — a separate credential from `REAPI_KEY` |
 | `API_TEST_KEY` | `Authorization: Bearer` for the `api.freeaiapikey.com` gateway, which serves `gpt-image-2` for image editing |
 | `MONID_API_KEY` | Agent-profile web discovery and structured social, LinkedIn and ads enrichment |
-| `SEARXNG_URL` | Optional self-hosted, keyless metasearch used through MCP; Docker Compose supplies it automatically |
+| `SEARXNG_URL` | Optional self-hosted, keyless metasearch used through MCP; Docker Compose and the Render Blueprint supply it automatically |
 | `SNAPHOMZ_API_KEY_IMAGE` | Unused since the 2026-12-05 rewrite; was `x-goog-api-key` for Gemini ([ADR-001](docs/DECISIONS.md#adr-001-image-editor-provider-openai--gemini)) |
 
 Fetch a listing, its photos, and the summary. Run from the repo root and pass `--out-dir .` so artifacts land in `image_test/`:

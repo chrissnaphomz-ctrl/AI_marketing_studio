@@ -17,6 +17,22 @@ services:
         sync: false
       - key: MONID_API_KEY
         sync: false
+      # A free Render web service cannot receive private-network traffic, so
+      # use its public hostname. config.py adds the https:// scheme.
+      - key: SEARXNG_URL
+        fromService:
+          type: web
+          name: ai-marketing-studio-search
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
+  - type: web
+    name: ai-marketing-studio-search
+    runtime: docker
+    plan: free
+    dockerfilePath: ./searxng/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: PORT
+        value: 8080
   - type: web
     name: ai-marketing-studio-web
     runtime: node
