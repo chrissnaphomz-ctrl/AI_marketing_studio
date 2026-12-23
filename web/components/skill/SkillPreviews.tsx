@@ -318,7 +318,10 @@ function CarouselPreview({ day, generation }: { day: SkillDay; generation: Image
         </div>
         <span className="shrink-0 text-meta text-muted">{slides.length} slides</span>
       </div>
-      <div className="flex snap-x snap-mandatory items-stretch gap-3 overflow-x-auto overscroll-x-contain px-0.5 pb-3 scroll-smooth scroll-px-1 scroll-thin">
+      {/* Sized to their content, not stretched to a common height. A fixed card height
+          left whichever slide was shortest with a block of empty card under its artwork,
+          which read as a rendering bug rather than as space. */}
+      <div className="flex snap-x snap-mandatory items-start gap-3 overflow-x-auto overscroll-x-contain px-0.5 pb-3 scroll-smooth scroll-px-1 scroll-thin">
         {slides.map((slide, index) => {
           const pieceId = `slide-${slide.n || index + 1}`;
           // A generated slide already carries its headline and body; repeating them above the
@@ -327,20 +330,19 @@ function CarouselPreview({ day, generation }: { day: SkillDay; generation: Image
           return (
             <article
               key={`${slide.n}-${index}`}
-              className="flex min-h-[500px] w-[min(82vw,310px)] shrink-0 snap-start flex-col overflow-hidden rounded-panel border border-line bg-card2"
+              className="flex w-[min(82vw,310px)] shrink-0 snap-start flex-col overflow-hidden rounded-panel border border-line bg-card2"
             >
               <div className="flex items-center justify-between px-4 pt-4 text-eyebrow text-muted">
                 <span>{index === 0 ? "Cover" : `Slide ${index + 1}`}</span>
                 <span>{index + 1}/{slides.length}</span>
               </div>
               {!hasArt && (
-                <div className="flex flex-1 flex-col px-4 pt-7">
+                <div className="flex flex-col px-4 pt-4 pb-1">
                   <h4 className="text-xl leading-tight font-semibold tracking-tight">{slide.headline}</h4>
-                  {slide.body && <p className="mt-3 text-meta leading-relaxed text-foreground/75">{slide.body}</p>}
+                  {slide.body && <p className="mt-2 text-meta leading-relaxed text-foreground/75">{slide.body}</p>}
                 </div>
               )}
               <PlaceholderMedia label={slide.imagePrompt} day={day} pieceId={pieceId} generation={generation} aspect="4 / 5" />
-              {hasArt && <div className="flex-1" />}
               <div className="flex items-center justify-between gap-2 px-3 py-2.5">
                 <span className="text-eyebrow text-muted">Creative preview</span>
                 <CopyButton text={[slide.headline, slide.body].filter(Boolean).join("\n\n")} label="Copy slide" />
