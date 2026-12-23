@@ -206,15 +206,29 @@ function PlaceholderMedia({
           {label || "Media direction will appear here."}
         </p>
         {generation && day && pieceId && (
-          <p className="mt-3 text-meta font-medium text-accentsoft" role="status">
-            {automatic
-              ? (generation.imageStage ?? "Queued for GPT Image automatically…")
-              : thisBusy
-                ? (generation.imageStage ?? "Generating…")
-                : anyBusy
-                  ? "GPT Image is finishing another visual…"
-                  : "GPT Image will generate this automatically."}
-          </p>
+          <>
+            <p className="mt-3 text-meta font-medium text-accentsoft" role="status">
+              {automatic
+                ? (generation.imageStage ?? "Queued for GPT Image automatically…")
+                : thisBusy
+                  ? (generation.imageStage ?? "Generating…")
+                  : anyBusy
+                    ? "GPT Image is finishing another visual…"
+                    : "No artwork yet — this piece is generated on demand."}
+            </p>
+            {/* Only each day's lead visual is generated automatically. An extra slide or
+                frame gets its own button, so a week costs seven images instead of sixteen
+                unless someone asks for the rest. */}
+            {!automatic && !anyBusy && (
+              <button
+                type="button"
+                onClick={() => generation.onGenerateImage(day.day, pieceId, false)}
+                className="btn btn-ghost mt-2 h-9 px-3 text-eyebrow"
+              >
+                Generate this visual
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -189,7 +189,9 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(attempts[0]["failingDays"], [2])
         self.assertEqual(campaign["qa"]["regenerated"], [2])
         self.assertEqual(campaign["days"][1]["format"], "carousel")
-        self.assertEqual(model.calls.count("copy-review"), 1)
+        # The gates are deterministic only. The model copy-editing pass ran once per
+        # build, cost ~48 s, and usually bought a second repair round; it is not called.
+        self.assertEqual(model.calls.count("copy-review"), 0)
         # One call per day for the seven initial days, plus one repair call for day 2.
         self.assertEqual(sum(1 for stage in model.calls if _is_day_stage(stage)), 8)
 

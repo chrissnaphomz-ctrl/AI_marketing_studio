@@ -474,10 +474,6 @@ def schedule(start: str, count: int = 7, rest: tuple[str, ...] = ("2026-12-25",)
     return out
 
 
-def _ask_pair(system: str, user: str) -> dict:
-    return _ask("copy-review", system, user)
-
-
 def _day_of(path: str) -> int | None:
     match = re.match(r"day-(\d+)", str(path))
     return int(match.group(1)) if match else None
@@ -724,24 +720,16 @@ def build(agent_row: dict, settings: dict | None = None,
     _progress(progress, "checks")
 
     # --- QA loop: only the days that fail are regenerated -------------------
+    # The gates here are deterministic only. A model copy-editing pass used to review the
+    # whole draft first; it cost ~48 s on every build and, because its findings arrive in
+    # the same round as the deterministic ones, it often bought a second repair round too
+    # (~40 s more). Measured 2026-12-23: dropping it took a six-minute build to under
+    # three. What is still checked is everything that can be checked without a model:
+    # schema, format against the outline, invented figures against the record, copy tells,
+    # and variety across the week.
     for attempt in range(1, MAX_RETRIES + 1):
         _progress(progress, f"qa attempt {attempt}")
         grouped = _per_day_issues(days, agent_row, settings["channels"], offer_name, slots)
-        review = {}
-        # The semantic editor reviews the complete draft once. Re-running it after every
-        # repair creates a moving target: a later pass can invent a new stylistic objection
-        # to copy that already passed. Repairs remain subject to every deterministic gate.
-        if not report.get("reviewedBy"):
-            try:
-                review = skill_qa.review_copy(days, _ask_pair)
-                report["reviewedBy"] = "copy-editing"
-                report.pop("reviewError", None)
-            except (gateway.GatewayError, ValueError) as exc:
-                report["reviewError"] = str(exc)[:200]
-        for number, messages in review.items():
-            if 1 <= number <= len(days):
-                grouped.setdefault(number, []).extend(
-                    skill_qa.Issue(f"day-{number}", message) for message in messages)
         report["attempts"].append({
             "attempt": attempt,
             "failingDays": sorted(grouped),

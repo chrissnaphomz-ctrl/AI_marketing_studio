@@ -583,7 +583,12 @@ style preferences or opportunities. Return one JSON object and nothing else."""
 
 
 def review_copy(days: list[dict], ask) -> dict[int, list[str]]:
-    """One model pass over all seven days. `ask(system, user) -> dict` is injected."""
+    """One model pass over all seven days. `ask(system, user) -> dict` is injected.
+
+    Kept as a capability of this module, not a caller: the build stopped running it
+    (2026-12-23) because the pass cost ~48 s on every plan and usually bought a second
+    repair round. `lint_text` and `check_facts` are what the gates use now.
+    """
     payload = []
     for day in days:
         payload.append({

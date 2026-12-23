@@ -62,13 +62,22 @@ event: context  {"context": {…}}          # once, after S0
 event: outline  {"slots": [{…}, …]}       # once, before any day's copy exists
 event: day      {"day": {…}, "repaired": false}   # once per finished day
 event: saved    {"days": 7}               # the gates passed and the plan is stored
-event: done     {"days": 7, "media": {…}, "passed": true}
+event: done     {"days": 7, "media": {…}, "imageJobId": "…", "passed": true}
 event: failed   {"error": "…", "report": {…}}     # nothing was saved
 ```
 
 Everything before `saved` is a draft and is labelled as one in the UI; the page
-renders the stored campaign (not the draft) once `saved` arrives, and keeps
-receiving `stage` events while the artwork generates. A `: ping` comment every
+renders the stored campaign (not the draft) once `saved` arrives.
+
+**Artwork is a second job.** `done` above means the week is written and usable: the plan
+job hands the visuals to a `skill_campaign_images` job (`imageJobId`) and ends, instead
+of staying in "building" for an image phase that measured 204 s of a 377 s build. That
+job publishes `Creating campaign visuals (n of m)` on its own row, which
+`GET /api/jobs/{id}/stream` forwards, so each card's image appears as it lands. It draws
+one visual per day before any day's second, so the week fills in evenly rather than
+finishing day 1 first.
+
+A `: ping` comment every
 10 s keeps proxies from idling out, and each connection is closed after 30 s
 (`event: end`) because `uvicorn --reload` waits for open connections before it
 restarts — the browser reconnects on its own and the route replays what the new

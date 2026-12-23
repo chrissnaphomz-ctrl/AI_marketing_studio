@@ -174,7 +174,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["cached"])
 
-    def test_default_build_generates_every_non_reel_visual(self):
+    def test_default_build_generates_one_lead_visual_per_day_in_its_own_job(self):
         from unittest.mock import patch
 
         campaign = fixture_campaign(self.agent_id)
@@ -203,19 +203,32 @@ class RouteTests(unittest.TestCase):
         )
         try:
             with patch.object(self.app_module.skill_campaign, "build", return_value=campaign), \
-                    patch.object(self.app_module.gateway, "generate_image", return_value=png) as generate:
+                    patch.object(self.app_module.gateway, "generate_image", return_value=png) as generate, \
+                    patch.object(self.app_module, "_spawn") as spawn:
                 self.app_module._run_skill_campaign(job_id, self.agent_id, {})
-            job = self.store.get_job(job_id)
-            self.assertEqual(job["status"], "done")
-            self.assertEqual(generate.call_count, 6)
+                # The plan job ends when the copy is saved, and hands the artwork to a
+                # job of its own. That split is what lets `done` mean "the week is
+                # usable" instead of holding the plan in "building" for the whole image
+                # phase. The artwork job is run here the way the worker would run it.
+                plan = self.store.get_job(job_id)
+                self.assertEqual(plan["status"], "done")
+                self.assertEqual(plan["result"]["imageJobId"], spawn.call_args.args[0])
+                spawn.call_args.args[1](*spawn.call_args.args[2:])
+            # One visual per day -- day 2 is a reel and has none -- and the extra slides
+            # and frames are left for the per-piece route, so a week costs five images
+            # here instead of nine. The gateway serialises image work, so this is the
+            # only lever on how long artwork takes.
+            self.assertEqual(generate.call_count, 4)
             saved = self.store.get_agent(self.agent_id)["skill_campaign"]
             self.assertEqual(saved["mediaGeneration"]["status"], "ready")
-            self.assertEqual(saved["mediaGeneration"]["attempted"], 6)
-            self.assertEqual(saved["mediaGeneration"]["generated"], 6)
+            self.assertEqual(saved["mediaGeneration"]["attempted"], 4)
+            self.assertEqual(saved["mediaGeneration"]["required"], 6)
+            self.assertEqual(saved["mediaGeneration"]["generated"], 4)
+            self.assertTrue(saved["mediaGeneration"]["leadOnly"])
             self.assertEqual(len(saved["days"][0]["generatedMedia"]), 1)
             self.assertNotIn("generatedMedia", saved["days"][1])
-            self.assertEqual(len(saved["days"][2]["generatedMedia"]), 2)
-            self.assertEqual(len(saved["days"][3]["generatedMedia"]), 2)
+            self.assertEqual(len(saved["days"][2]["generatedMedia"]), 1)
+            self.assertEqual(len(saved["days"][3]["generatedMedia"]), 1)
             self.assertEqual(len(saved["days"][4]["generatedMedia"]), 1)
         finally:
             self.store.set_agent_skill_campaign(

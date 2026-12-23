@@ -47,15 +47,20 @@ The whole tree is tracked except `claude/` (local vendor captures and briefs); g
   2 s) and reattaches after a reload. Agent enrichment is the one job that can write a
   partial result: each half records its own error and the job still ends `done` unless
   both failed, so the UI can say which half is stale.
-- The seven-day plan writes one model call per day (five in flight, `AMS_CAMPAIGN_DAY_WORKERS`)
+- The seven-day plan writes one model call per day (seven in flight, `AMS_CAMPAIGN_DAY_WORKERS`)
   and copies each finished day into the job row, which
   `GET /api/agents/{id}/skill-campaign/stream?jobId=`
   serves as server-sent events (`stage`, `context`, `outline`, `day`, `saved`, `done`,
   `failed`). The email sequence and the channel playbooks read the context rather than the
   written days, so they run alongside the day calls, and a quality-gate repair round
   rewrites every failing day at once; only the day writes publish progress.
-  `saved` is emitted before the automatic artwork starts, so the plan is
-  readable while images generate; everything before it is a draft the UI labels as one.
+  `saved` is emitted before the artwork starts, and the plan job ends there: the artwork
+  runs as its own `skill_campaign_images` job, so `done` means the week is usable instead
+  of holding the plan in "building" through the whole image phase (204 s of a 377 s
+  build). Everything before `saved` is a draft the UI labels as one. The quality gates are
+  deterministic only — the model copy-editing pass cost ~48 s a build and is not called —
+  and the automatic artwork pass creates one lead visual per day (`leadOnly`), leaving a
+  day's extra slides and frames to `POST .../days/{n}/image`.
   The stream polls the job row, so a late or reloaded client replays the run, and
   `web/lib/api.ts` falls back to the 2.5 s job poll when the stream fails.
 

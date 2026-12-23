@@ -1641,8 +1641,14 @@ class SkillCampaignImageRequest(BaseModel):
 
 
 class SkillCampaignImagesRequest(BaseModel):
-    """Generate every missing non-reel visual in one automatic batch."""
+    """Generate the missing non-reel visuals as one automatic batch.
+
+    `lead_only` asks for one visual per day (the cover slide, first frame, static or
+    post) and leaves a day's extra pieces to `POST /days/{n}/image`, which is what the
+    automatic pass after a build does.
+    """
     refresh: bool = False
+    lead_only: bool = False
     quality: str = Field("medium", pattern="^(low|medium|high)$")
 
 
@@ -1929,12 +1935,23 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
         draft["outline"] = []
         draft["days"].clear()
     publish(saved=True, stage="Saved the plan", progress=0.9)
-    media = _generate_default_skill_media(job_id, agent_id, campaign)
+
+    # The artwork is its own job. Running it inside this one kept the plan labelled
+    # "building" for the whole image phase -- 204 s of a 377 s build -- when the copy was
+    # finished at 0.9. Split, `done` means the week is usable, and the visuals arrive
+    # card by card through the existing images route and its stream.
+    image_request = {"agentId": agent_id, "refresh": False, "quality": "medium",
+                     "leadOnly": True,
+                     "campaignId": str((campaign.get("campaign") or {}).get("id") or "")}
+    image_job_id = store.new_job("skill_campaign_images", None, None, image_request)
+    _spawn(image_job_id, _run_skill_campaign_images, image_job_id, agent_id, image_request)
+
     store.update_job(job_id, "done", result={
         "stage": "Done",
         "days": len(campaign.get("days") or []),
         "passed": (campaign.get("qa") or {}).get("passed"),
-        "media": media,
+        "media": campaign.get("mediaGeneration"),
+        "imageJobId": image_job_id,
         "saved": True,
     })
 
@@ -2254,24 +2271,34 @@ def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
 
 def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
                                   missing_only: bool = False,
+                                  lead_only: bool = False,
                                   quality: str = "medium",
                                   progress_start: float = 0.92) -> dict:
-    """Generate every needed non-reel visual and publish each completion.
+    """Generate the plan's non-reel visuals and publish each completion.
 
-    A new plan has no assets and generates the whole set. A saved plan uses
-    ``missing_only`` so opening it fills gaps without paying to replace artwork
-    that is already ready.
+    A new plan has no assets. ``missing_only`` fills gaps without paying to replace
+    artwork that is already ready.
+
+    ``lead_only`` creates one visual per day -- the cover slide, the first story frame,
+    the static, the post -- and leaves the rest of each day's pieces to the per-piece
+    route. Measured 2026-12-23: sixteen pieces at three at a time cost ~240 s, and the
+    gateway serialises wider batches, so the only lever on that phase is how many pieces
+    the automatic pass asks for. Every day still ships with a finished creative; an extra
+    slide or frame is one button away, and its prompt is already in the kit.
     """
     requests: list[dict] = []
     required_total = 0
+    target_total = 0
     existing_count = 0
     for day in campaign.get("days") or []:
         if not isinstance(day, dict):
             continue
         existing = {str(item.get("pieceId")) for item in day.get("generatedMedia") or []
                     if isinstance(item, dict) and item.get("imageUrl")}
-        for piece_id in _skill_image_piece_ids(day):
-            required_total += 1
+        piece_ids = _skill_image_piece_ids(day)
+        required_total += len(piece_ids)
+        for piece_id in piece_ids[:1] if lead_only else piece_ids:
+            target_total += 1
             if piece_id in existing:
                 existing_count += 1
                 if missing_only:
@@ -2280,7 +2307,19 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
     ready_before = existing_count if missing_only else 0
     total = len(requests)
     if not total:
-        return {"attempted": required_total, "generated": existing_count, "failures": []}
+        return {"attempted": target_total, "required": required_total,
+                "generated": existing_count, "failures": []}
+
+    # One visual per day first, then each day's extras: the cards are read one at a time,
+    # and this way every card has a picture before any card has its third. Day order
+    # alone meant day 1's three pieces held the pool while days 2-7 stayed blank.
+    by_day: dict[int, list[dict]] = {}
+    for request in requests:
+        by_day.setdefault(int(request["day"]), []).append(request)
+    requests = [by_day[day][index]
+                for index in range(max(len(items) for items in by_day.values()))
+                for day in sorted(by_day)
+                if index < len(by_day[day])]
 
     generated: list[dict] = []
     failures: list[dict] = []
@@ -2292,7 +2331,8 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
                 return False
             status = current.setdefault("mediaGeneration", {})
             status.update({"status": "generating", "automatic": True,
-                           "attempted": required_total,
+                           "attempted": target_total, "required": required_total,
+                           "leadOnly": lead_only,
                            "generated": ready_before + len(generated),
                            "failures": failures, "model": config.IMAGE_MODEL})
             return True
@@ -2300,7 +2340,7 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
         progress = progress_start + ((0.99 - progress_start) * done / total)
         store.update_job(job_id, "running", result={
             "stage": (f"Creating campaign visuals "
-                      f"({ready_before + done}/{required_total})"),
+                      f"({ready_before + done}/{target_total})"),
             "progress": progress,
             "saved": True,
         })
@@ -2330,13 +2370,14 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
             return False
         status = current.setdefault("mediaGeneration", {})
         status.update({"status": "ready" if not failures else "partial",
-                       "automatic": True, "attempted": required_total,
+                       "automatic": True, "attempted": target_total,
+                       "required": required_total, "leadOnly": lead_only,
                        "generated": ready_before + len(generated),
                        "failures": failures,
                        "model": config.IMAGE_MODEL, "completedAt": time.time()})
         return True
     store.update_agent_skill_campaign(agent_id, finish)
-    return {"attempted": required_total,
+    return {"attempted": target_total, "required": required_total,
             "generated": ready_before + len(generated), "failures": failures}
 
 
@@ -2365,6 +2406,7 @@ def start_skill_campaign_images(agent_id: str,
         return {"status": "done", "cached": True, "campaign": campaign}
 
     request = {"agentId": agent_id, "refresh": req.refresh, "quality": req.quality,
+               "leadOnly": req.lead_only,
                "campaignId": str((campaign.get("campaign") or {}).get("id") or "")}
     job_id = store.new_job("skill_campaign_images", None, None, request)
     _spawn(job_id, _run_skill_campaign_images, job_id, agent_id, request)
@@ -2388,6 +2430,7 @@ def _run_skill_campaign_images(job_id: str, agent_id: str, request: dict) -> Non
         media = _generate_default_skill_media(
             job_id, agent_id, campaign,
             missing_only=not bool(request.get("refresh")),
+            lead_only=bool(request.get("leadOnly")),
             quality=str(request.get("quality") or "medium"),
             progress_start=0.05,
         )

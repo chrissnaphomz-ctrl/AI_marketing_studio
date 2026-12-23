@@ -403,10 +403,13 @@ export const api = {
     });
   },
 
-  /** Fill every missing non-reel visual automatically; already-ready art is kept. */
+  /**
+   * Fill missing plan visuals. `leadOnly` asks for one visual per day, which is what the
+   * automatic pass after a build does; the remaining pieces are generated one at a time.
+   */
   makeSkillCampaignImages(
     agentId: string,
-    body: { refresh?: boolean; quality?: "low" | "medium" | "high" } = {},
+    body: { refresh?: boolean; leadOnly?: boolean; quality?: "low" | "medium" | "high" } = {},
   ) {
     return request<
       | { jobId: string; status: string; reused?: boolean }

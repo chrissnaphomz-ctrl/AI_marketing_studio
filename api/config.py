@@ -80,15 +80,15 @@ IMAGE_MODEL = os.environ.get("AMS_IMAGE_MODEL", "gpt-image-2")
 # would tie up the event loop, so edits run as background jobs.
 IMAGE_TIMEOUT_S = int(os.environ.get("AMS_IMAGE_TIMEOUT", "600"))
 TEXT_TIMEOUT_S = int(os.environ.get("AMS_TEXT_TIMEOUT", "120"))
-# A full seven-day plan can contain a dozen non-reel visuals. Generate a few in
-# parallel so the default ready-to-review build does not take an hour, while
-# keeping enough headroom for gateways with conservative rate limits.
+# Measured 2026-12-23: three at a time returns each visual in ~45 s; six at a time
+# returned two in half a minute and then ~285 s per piece, because the gateway serialises
+# image work past a narrow width. More workers do not shorten artwork here -- fewer
+# pieces do. Keep three unless a measurement against the live gateway says otherwise.
 CAMPAIGN_IMAGE_WORKERS = max(1, min(4, int(os.environ.get("AMS_CAMPAIGN_IMAGE_WORKERS", "3"))))
 # One model call writes one day of the plan, and the days are independent, so the week
-# takes as many rounds as seven calls need at this width: five is two rounds instead of
-# three, and still leaves room for the sequence and playbook calls that now run beside
-# them. A day whose call is rejected retries on its own (see `days_batches`).
-CAMPAIGN_DAY_WORKERS = max(1, min(7, int(os.environ.get("AMS_CAMPAIGN_DAY_WORKERS", "5"))))
+# takes as many rounds as seven calls need at this width: seven is one round where five
+# was two. Every day retries on its own, so a rejected call costs that day, not the run.
+CAMPAIGN_DAY_WORKERS = max(1, min(7, int(os.environ.get("AMS_CAMPAIGN_DAY_WORKERS", "7"))))
 
 DEFAULT_MAX_PHOTOS = int(os.environ.get("AMS_MAX_PHOTOS", "20"))
 

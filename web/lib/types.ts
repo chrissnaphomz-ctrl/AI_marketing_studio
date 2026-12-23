@@ -788,7 +788,11 @@ export type SkillCampaign = {
   mediaGeneration?: {
     status: "generating" | "ready" | "partial";
     automatic: boolean;
+    /** Pieces this automatic pass asked for (one per day when `leadOnly`). */
     attempted: number;
+    /** Every piece the plan could illustrate; extras are generated per piece. */
+    required?: number;
+    leadOnly?: boolean;
     generated: number;
     failures: { day: number; pieceId: string; error: string }[];
     model: string;

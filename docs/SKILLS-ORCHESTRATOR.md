@@ -139,7 +139,7 @@ and reviewable in a test.
 
 Each stage is one gateway call, with its own skill slice and its own output contract —
 except S4, which the shipped code (`api/skill_campaign.py`) runs as one call per day, up
-to `AMS_CAMPAIGN_DAY_WORKERS` (five by default) at a time. Stages S1–S4 and S8 exist
+to `AMS_CAMPAIGN_DAY_WORKERS` (seven by default) at a time. Stages S1–S4 and S8 exist
 today; S0, S5, S6, S7 are new.
 
 | Stage | Existing code | Skill slice | Output |
@@ -173,8 +173,16 @@ marked done.
 ### 3.4 The shipped pipeline, and how a page watches it
 
 `build()` in `api/skill_campaign.py` runs context → outline → days + email sequence +
-playbooks → copy review → deterministic gates. It reports progress through two optional
+playbooks → deterministic gates. It reports progress through two optional
 callbacks: `progress(message)` for the stage line and `on_event(event)` for finished work.
+
+**The gates are deterministic only.** A model copy-editing pass (`skill_qa.review_copy`)
+used to review the whole draft before the gates; it cost ~48 s per build and, because its
+findings landed in the same round as the deterministic ones, usually bought a second
+repair round on top (~40 s). Measured 2026-12-23: removing it took a six-minute build to
+under three. `review_copy` remains in `skill_qa` as a capability the build does not call.
+What is still enforced: schema, format against the outline, invented figures against the
+record, copy tells (`lint_text`), and variety across the week.
 
 - **Days are one call each.** `_generate_days` submits one `days_batches` call per date on
   a `ThreadPoolExecutor` of `DAY_WORKERS = config.CAMPAIGN_DAY_WORKERS`, and returns them in
@@ -203,8 +211,10 @@ The application half (`api/app.py`) copies those events into the job row — `co
 `outline`, `draftDays`, then `saved` — and serves them as server-sent events from
 `GET /api/agents/{id}/skill-campaign/stream?jobId=…`. The route polls the row rather than
 holding per-client state, so a reload replays everything produced so far. `saved` is
-emitted as soon as the campaign is stored, before the automatic artwork begins, which is
-what lets the week be readable while GPT Image is still working. Event names, the polling
+emitted as soon as the campaign is stored and the plan job ends there: the visuals are
+handed to a `skill_campaign_images` job (`imageJobId` on the `done` frame), so finishing
+the copy is not held behind an image phase that measured 204 s of a 377 s build. Each
+card's artwork appears as that job completes it. Event names, the polling
 fallback and the draft rule are documented in [../PLATFORM.md](../PLATFORM.md).
 
 ## 4. Payload additions (schema v2, additive)
