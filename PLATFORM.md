@@ -48,10 +48,13 @@ Reel renders are jobs too: while one runs, `GET /api/jobs/{id}` carries
 `result.stage` (a human-readable step) and `result.progress` (0–1), which the
 video tab polls every 2 s. The finished job's `result` is the reel payload itself.
 
-The seven-day plan writes one day per model call, up to three calls at once, and
-copies each finished piece into the job row. `GET /api/agents/{id}/skill-campaign/stream`
-forwards that row as `text/event-stream`, so a page shows the week appearing one
-day at a time instead of waiting for the whole run:
+The seven-day plan writes one day per model call, up to `AMS_CAMPAIGN_DAY_WORKERS`
+(five by default) at once, and copies each finished piece into the job row. The email
+sequence and the channel playbooks read the context rather than the written days, so
+they run alongside the day calls and the plan waits on its slowest stage instead of the
+sum of them. `GET /api/agents/{id}/skill-campaign/stream` forwards that row as
+`text/event-stream`, so a page shows the week appearing one day at a time instead of
+waiting for the whole run:
 
 ```
 event: stage    {"stage": "days 3 of 7", "progress": 0.4}
@@ -291,6 +294,14 @@ the list is incomplete.
 profile. `POST /api/agents/{id}/enrich` then runs closed sales and presence as one
 background job, because the two together take minutes; the UI polls
 `GET /api/jobs/{id}` every 3 s and shows a stage line.
+
+**Confirming starts the chain.** The page said the app pulls their closed sales and
+online presence, so picking a candidate starts that pull itself; a profile that already
+has data is never re-pulled this way. The two panels render as skeletons in the places
+they will occupy, each half filling in as it lands (closed sales in seconds, presence
+behind it), and the week then starts on its own — the profile page bumps a token that
+`SkillPlan` builds on once no plan is stored. A *rebuild* is still the Rebuild button:
+regenerating spends another dozen model calls, so nothing re-spends without a click.
 
 **Two MLS surfaces, deliberately.** Name search is `/v3/MLSSearch`; the closed
 sales portfolio is `/v2/MLSSearch`. That split is forced and permanent: v3 is the

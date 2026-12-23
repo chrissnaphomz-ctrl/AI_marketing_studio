@@ -193,6 +193,20 @@ class LoopTests(unittest.TestCase):
         # One call per day for the seven initial days, plus one repair call for day 2.
         self.assertEqual(sum(1 for stage in model.calls if _is_day_stage(stage)), 8)
 
+    def test_a_whole_round_of_bad_days_is_repaired_together(self):
+        # Five failing days cost one repair round, not five sequential ones: the repairs
+        # are independent, and a round was the largest block left in a measured run
+        # (180 s of 327 s) when they ran one at a time. Day 5 is left out because its
+        # outline slot is a reel, so the fake's wrong answer is right for it.
+        model = FakeModel(bad_first_attempt=(1, 2, 4, 5, 6, 7))
+        sc._ask = model
+        campaign = sc.build(agent_row(), {"startDate": "2026-12-22"})
+        self.assertTrue(campaign["qa"]["passed"])
+        self.assertEqual(len(campaign["qa"]["attempts"]), 2)
+        self.assertEqual(sorted(campaign["qa"]["regenerated"]), [1, 2, 4, 6, 7])
+        self.assertEqual([day["format"] for day in campaign["days"]],
+                         ["reel", "carousel", "static", "story", "reel", "carousel", "static"])
+
     def test_channel_case_is_normalized_before_qa(self):
         rows = [day_payload(1, "2026-12-22", "Tuesday", "concept alpha",
                             "reel", "visibility", "ask alpha")]

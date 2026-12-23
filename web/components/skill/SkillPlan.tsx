@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { AgentPayload, SkillCampaign, SkillDay, SkillSlot } from "@/lib/types";
-import { Alert, Disclosure, Panel } from "@/components/ui";
+import { Alert, Disclosure, Panel, Skeleton } from "@/components/ui";
 import {
   DayWorkspace,
   EmailSequencePreview,
@@ -12,6 +12,59 @@ import {
 } from "./SkillPreviews";
 
 const POLL_MS = 2500;
+
+/** `skill_campaign.schedule()` lays out a week; the placeholders match it from the first frame. */
+const PLAN_DAYS = 7;
+
+/**
+ * The backend's stage words, in a reader's words. The run is minutes long, so what it
+ * is doing right now is the only thing that separates "working" from "stuck".
+ */
+function stageLabel(stage: string | null): string {
+  if (!stage) return "Starting";
+  const text = stage.trim();
+  const days = text.match(/^days (\d+) of (\d+)$/);
+  if (days) return `Writing day ${days[1]} of ${days[2]}`;
+  const qa = text.match(/^qa attempt (\d+)$/);
+  if (qa) {
+    return qa[1] === "1"
+      ? "Checking every claim against your record"
+      : `Fixing what the checks found (pass ${qa[1]})`;
+  }
+  const known: Record<string, string> = {
+    context: "Reading your record and fixing the positioning",
+    outline: "Choosing seven distinct ideas",
+    checks: "Checking every claim against your record",
+    "Reading the profile": "Reading your record",
+    "Saved the plan": "Saved — generating the artwork",
+  };
+  if (known[text]) return known[text];
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function formatClock(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * A clock, not an estimate: the run is minutes long either way, and a count that keeps
+ * moving is what separates "working" from "stuck". It mounts with the running banner, so
+ * it counts time on this screen — a reload restarts it rather than claiming a longer
+ * wait than anyone saw.
+ */
+function Elapsed() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = Date.now();
+    const id = window.setInterval(
+      () => setSeconds(Math.round((Date.now() - startedAt) / 1000)),
+      1000,
+    );
+    return () => window.clearInterval(id);
+  }, []);
+  return <>{formatClock(seconds)} elapsed</>;
+}
 
 /** A day as the stream carries it: exactly the stored shape, plus the repair marker. */
 type DraftDay = SkillDay & { repaired?: boolean };
@@ -281,8 +334,19 @@ function GenerationDetails({ campaign }: { campaign: SkillCampaign }) {
   );
 }
 
-export function SkillPlan({ agent }: { agent: AgentPayload }) {
+export function SkillPlan({
+  agent,
+  autoBuild = 0,
+  waiting = null,
+}: {
+  agent: AgentPayload;
+  /** Bumped once the agent's record is complete, so the week starts without a click. */
+  autoBuild?: number;
+  /** Set while the record is still being pulled; the build waits for it. */
+  waiting?: string | null;
+}) {
   const [campaign, setCampaign] = useState<SkillCampaign | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [selectedDay, setSelectedDay] = useState(1);
   const [completed, setCompleted] = useState<Set<number>>(new Set());
   const [running, setRunning] = useState(false);
@@ -578,6 +642,8 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
         }
       } catch (exc) {
         if (active.current) setError(exc instanceof Error ? exc.message : String(exc));
+      } finally {
+        if (active.current) setLoaded(true);
       }
     }
     void load();
@@ -648,6 +714,21 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
     }
   }
 
+  // A profile whose record has just been completed gets its first week without another
+  // click: the profile page bumps `autoBuild` once the pull finishes. A stored plan is
+  // never replaced this way — a rebuild is the Rebuild button, because it spends another
+  // dozen model calls.
+  const autoBuilt = useRef(0);
+  useEffect(() => {
+    if (!loaded || !autoBuild || campaign || running) return;
+    if (autoBuilt.current === autoBuild) return;
+    autoBuilt.current = autoBuild;
+    // Starting the build sets state, so it leaves the effect body rather than rendering
+    // twice inside the commit.
+    queueMicrotask(() => void build(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the token, not on build's identity
+  }, [autoBuild, campaign, loaded, running]);
+
   // Opening any saved plan automatically fills every missing non-reel slot.
   // The endpoint is idempotent, and the campaign id guard prevents rerenders
   // from starting the same paid batch twice.
@@ -680,17 +761,25 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
       });
   }, [agent.id, automaticImages, campaign, imageBusy, running, watchImage]);
 
-  /** The outline in day order, with each day's copy slotted in as the stream delivers it. */
+  /**
+   * The draft week as a grid that exists before any of it does: seven numbered cells
+   * from the first frame, each one filling in when its outline slot arrives and again
+   * when its copy does. Someone who has just started a run sees the shape of what is
+   * coming instead of a spinner with no end.
+   */
   const draftTimeline = useMemo(() => {
     const written = new Map(draftDays.map((day) => [day.day, day]));
-    const rows: { slot: SkillSlot | null; day: DraftDay | null }[] = draftSlots.map((slot) => ({
-      slot,
-      day: written.get(slot.day) ?? null,
+    const slots = new Map(draftSlots.map((slot) => [slot.day, slot]));
+    const numbers = new Set<number>(
+      Array.from({ length: PLAN_DAYS }, (_, index) => index + 1),
+    );
+    for (const number of written.keys()) numbers.add(number);
+    for (const number of slots.keys()) numbers.add(number);
+    return [...numbers].sort((a, b) => a - b).map((number) => ({
+      number,
+      slot: slots.get(number) ?? null,
+      written: written.get(number) ?? null,
     }));
-    for (const day of draftDays) {
-      if (!draftSlots.some((slot) => slot.day === day.day)) rows.push({ slot: null, day });
-    }
-    return rows.sort((a, b) => (a.slot?.day ?? a.day!.day) - (b.slot?.day ?? b.day!.day));
   }, [draftDays, draftSlots]);
 
   const activeDay = useMemo(() => campaign?.days.find((day) => day.day === selectedDay) ?? campaign?.days[0], [campaign, selectedDay]);
@@ -706,7 +795,17 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
       {!campaign && (
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line/70 px-4 py-4 sm:px-6">
           <div><p className="text-eyebrow tracking-[0.14em] text-accentsoft uppercase">Marketing studio</p><h2 className="mt-1 text-heading font-semibold">Seven-day campaign</h2><p className="mt-1 max-w-[58ch] text-meta text-muted">A focused publishing plan built from your profile, proof points, and campaign skills.</p></div>
-          <button type="button" className="btn btn-primary h-11 px-4 text-meta" disabled={running} onClick={() => void build(false)}>{running ? "Building…" : "Build the plan"}</button>
+          {waiting && !running ? (
+            <p className="max-w-[30ch] text-right text-meta leading-snug text-muted" role="status" aria-live="polite">
+              The week starts by itself once your record is complete.
+            </p>
+          ) : (
+            // Until the stored plan has been read, neither answer is known yet: saying
+            // "Build the plan" over a profile that has one invites a second build.
+            <button type="button" className="btn btn-primary h-11 px-4 text-meta" disabled={running || !loaded} onClick={() => void build(false)}>
+              {!loaded ? "Loading…" : running ? "Building…" : "Build the plan"}
+            </button>
+          )}
         </div>
       )}
 
@@ -732,12 +831,13 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
           <div className="px-4 py-3 sm:px-6">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-meta">
               <span className="font-medium">
-                {saved ? "Plan passed the gates — generating artwork" : `Writing your week — ${stage ?? "starting"}`}
+                {saved ? "Plan passed the gates — generating artwork" : stageLabel(stage)}
               </span>
-              <span className="text-muted">
-                {!saved && draftDays.length
-                  ? `${draftDays.length} of ${draftSlots.length || 7} days written`
-                  : "You can leave and return"}
+              <span className="text-muted tabular-nums">
+                {!saved && draftDays.length > 0 && (
+                  <>{draftDays.length} of {draftSlots.length || PLAN_DAYS} days written · </>
+                )}
+                <Elapsed />
               </span>
             </div>
             <div className="mt-2 h-1 overflow-hidden rounded-full bg-line/50" aria-hidden="true">
@@ -754,38 +854,49 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
                   <span className="font-medium text-foreground/70">Positioning:</span> {draftContext.positioning}
                 </p>
               )}
-              {draftTimeline.length > 0 && (
-                <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {draftTimeline.map(({ slot, day }) =>
-                    day ? (
-                      <li key={`draft-${day.day}`} className="rounded-control border border-accentsoft/35 bg-accent/10 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-eyebrow text-muted">
-                          <span className="font-medium tracking-[0.1em] uppercase">Day {day.day}{day.weekday ? ` · ${day.weekday.slice(0, 3)}` : ""}</span>
-                          <span className="inline-flex items-center gap-1.5">
-                            <FormatIcon format={day.format} />
-                            {FORMAT_LABEL[day.format] ?? titleCase(day.format)}
-                            {day.repaired ? " · revised" : ""}
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-meta font-semibold">{day.concept}</p>
-                        {day.objective && <p className="mt-1 text-eyebrow leading-relaxed text-muted">{day.objective}</p>}
-                        {day.placements?.[0]?.caption && (
-                          <p className="mt-2 line-clamp-3 border-t border-line/60 pt-2 text-eyebrow leading-relaxed text-muted">{day.placements[0].caption}</p>
-                        )}
-                      </li>
-                    ) : (
-                      <li key={`pending-${slot!.day}`} className="rounded-control border border-dashed border-line/80 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-eyebrow text-muted">
-                          <span className="font-medium tracking-[0.1em] uppercase">Day {slot!.day}</span>
-                          <span>{FORMAT_LABEL[slot!.format] ?? titleCase(slot!.format)}</span>
-                        </div>
-                        <p className="mt-1.5 text-meta text-muted/80">{slot!.concept}</p>
-                        <p className="mt-1 animate-pulse text-eyebrow text-muted">Writing…</p>
-                      </li>
-                    ),
-                  )}
-                </ol>
-              )}
+              <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {draftTimeline.map(({ number, slot, written }) =>
+                  written ? (
+                    <li key={`draft-${number}`} className="rounded-control border border-accentsoft/35 bg-accent/10 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-eyebrow text-muted">
+                        <span className="font-medium tracking-[0.1em] uppercase">Day {number}{written.weekday ? ` · ${written.weekday.slice(0, 3)}` : ""}</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <FormatIcon format={written.format} />
+                          {FORMAT_LABEL[written.format] ?? titleCase(written.format)}
+                          {written.repaired ? " · revised" : ""}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-meta font-semibold">{written.concept}</p>
+                      {written.objective && <p className="mt-1 text-eyebrow leading-relaxed text-muted">{written.objective}</p>}
+                      {written.placements?.[0]?.caption && (
+                        <p className="mt-2 line-clamp-3 border-t border-line/60 pt-2 text-eyebrow leading-relaxed text-muted">{written.placements[0].caption}</p>
+                      )}
+                    </li>
+                  ) : slot ? (
+                    <li key={`pending-${number}`} className="rounded-control border border-dashed border-line/80 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-eyebrow text-muted">
+                        <span className="font-medium tracking-[0.1em] uppercase">Day {number}</span>
+                        <span>{FORMAT_LABEL[slot.format] ?? titleCase(slot.format)}</span>
+                      </div>
+                      <p className="mt-1.5 text-meta text-muted/80">{slot.concept}</p>
+                      <p className="mt-1 animate-pulse text-eyebrow text-muted">Writing…</p>
+                    </li>
+                  ) : (
+                    // Before the outline arrives there is no concept to name, so the cell
+                    // holds the day number and says it is waiting rather than sitting blank.
+                    <li key={`queued-${number}`} className="rounded-control border border-dashed border-line/60 p-3">
+                      <div className="flex items-center justify-between gap-2 text-eyebrow text-muted">
+                        <span className="font-medium tracking-[0.1em] uppercase">Day {number}</span>
+                        <span className="text-muted/70">Queued</span>
+                      </div>
+                      <div className="mt-2 space-y-1.5">
+                        <Skeleton className="h-2.5 w-3/4" />
+                        <Skeleton className="h-2.5 w-1/2" />
+                      </div>
+                    </li>
+                  ),
+                )}
+              </ol>
               <p className="mt-3 text-eyebrow text-muted">
                 Draft — the plan is saved only after its quality gates pass.
               </p>
@@ -794,7 +905,15 @@ export function SkillPlan({ agent }: { agent: AgentPayload }) {
         </div>
       )}
 
-      {!running && !campaign && !error && <p className="px-4 py-5 text-meta leading-relaxed text-muted sm:px-6">No seven-day plan yet. Building one checks every factual claim against the saved record and only saves the campaign after its quality gates pass.</p>}
+      {!running && !campaign && !error && loaded && <p className="px-4 py-5 text-meta leading-relaxed text-muted sm:px-6">No seven-day plan yet. Building one checks every factual claim against the saved record and only saves the campaign after its quality gates pass.</p>}
+
+      {!running && !campaign && !error && !loaded && (
+        <div className="space-y-2 px-4 py-5 sm:px-6">
+          <Skeleton className="h-3 w-2/3" />
+          <Skeleton className="h-3 w-1/2" />
+          <Skeleton className="h-3 w-3/5" />
+        </div>
+      )}
 
       {campaign && activeDay && (
         <>

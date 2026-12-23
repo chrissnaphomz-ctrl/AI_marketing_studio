@@ -47,10 +47,14 @@ The whole tree is tracked except `claude/` (local vendor captures and briefs); g
   2 s) and reattaches after a reload. Agent enrichment is the one job that can write a
   partial result: each half records its own error and the job still ends `done` unless
   both failed, so the UI can say which half is stale.
-- The seven-day plan writes one model call per day (three in flight) and copies each
-  finished day into the job row, which `GET /api/agents/{id}/skill-campaign/stream?jobId=`
+- The seven-day plan writes one model call per day (five in flight, `AMS_CAMPAIGN_DAY_WORKERS`)
+  and copies each finished day into the job row, which
+  `GET /api/agents/{id}/skill-campaign/stream?jobId=`
   serves as server-sent events (`stage`, `context`, `outline`, `day`, `saved`, `done`,
-  `failed`). `saved` is emitted before the automatic artwork starts, so the plan is
+  `failed`). The email sequence and the channel playbooks read the context rather than the
+  written days, so they run alongside the day calls, and a quality-gate repair round
+  rewrites every failing day at once; only the day writes publish progress.
+  `saved` is emitted before the automatic artwork starts, so the plan is
   readable while images generate; everything before it is a draft the UI labels as one.
   The stream polls the job row, so a late or reloaded client replays the run, and
   `web/lib/api.ts` falls back to the 2.5 s job poll when the stream fails.
@@ -112,6 +116,7 @@ Artifacts: `01_mls_search.json`, `02_mls_detail_NN_<id>.json`, `03_mls_detail_by
 ## Gotchas
 
 - **HTTP 200 is not success.** The REAPI envelope carries the real result: not-found detail-by-address returns HTTP 200 with `statusCode: 404`, `errorMessage: "Address mismatch"`, `data: {}`. Check `statusCode` and `data`.
+- **`URLError` does not cover a stalled body.** `urllib` wraps the connect and header phase, but a timeout while `response.read()` is running arrives as a bare `TimeoutError` — not a `URLError` — and `OSError` (a reset mid-read) does the same. Both must become `mls.MlsError` inside `mls.post`, or they slip past the callers that turn one failed query into a warning: one 90 s stall on 2026-12-23 escaped `_safe_search` and discarded a complete closed-sales pull. `tests/test_mls_transport.py` holds that line.
 - **Address search is fuzzy.** A non-existent address still returns listings sharing a house number or ZIP. `off_target()` / `street_terms()` flag such rows; keep that guard. (A fabricated fixture address produces the detail-by-address 404 — see `docs/SPEC.md` §7.2.)
 - **`--out-dir` resolves against the script's folder** (`image_test/`), so the default `image_test` writes to `image_test/image_test/`. Use `--out-dir .` to land artifacts in `image_test/`.
 - **The photo CDN needs a Bearer token plus a browser UA**, and a 403 body can be HTML. Before touching download code, read `claude/doc/image_download_101.md`.

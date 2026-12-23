@@ -11,6 +11,7 @@ import {
   Monogram,
   Panel,
   PanelHead,
+  Skeleton,
   StatTile,
   StatusChip,
 } from "./ui";
@@ -40,6 +41,12 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
   const [brokerage, setBrokerage] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * The id of a profile confirmed in this tab. Confirming is the user asking for their
+   * record — the page said "we pull your closed sales and your online presence" — so the
+   * pull starts on its own instead of waiting for a second button under a blank page.
+   */
+  const [wanted, setWanted] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   // Focus on a pointer device only: a phone autofocus opens the keyboard and
@@ -127,6 +134,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
     setError(null);
     try {
       const res = await api.confirmAgent(phase.searchId, index);
+      setWanted(res.agentId);
       setPhase({ step: "profile", agent: res.agent });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save that agent.");
@@ -140,6 +148,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
     setBusy(true);
     try {
       await api.clearAgent();
+      setWanted(null);
       setPhase({ step: "search" });
       setName("");
       setZip("");
@@ -162,6 +171,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
     return (
       <ProfileView
         agent={phase.agent}
+        autoStart={wanted === phase.agent.id}
         onStartOver={startOver}
         onUpdate={(agent) => setPhase({ step: "profile", agent })}
       />
@@ -384,10 +394,13 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
 
 function ProfileView({
   agent,
+  autoStart,
   onStartOver,
   onUpdate,
 }: {
   agent: AgentPayload;
+  /** True when this profile was confirmed in this tab, so the pull starts by itself. */
+  autoStart: boolean;
   onStartOver: () => void;
   onUpdate: (agent: AgentPayload) => void;
 }) {
@@ -397,6 +410,11 @@ function ProfileView({
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const source = useRef<EventSource | null>(null);
   const streamFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /**
+   * Bumped when the record is complete, so the plan below starts on its own. It is a
+   * counter rather than a boolean so a second pull can start a second build.
+   */
+  const [planToken, setPlanToken] = useState(0);
 
   // The dossier is its own job and its own poll: it costs nothing to run, so it
   // runs on demand and can be rebuilt without re-buying the presence scrape.
@@ -429,10 +447,16 @@ function ProfileView({
       if (result?.agent) onUpdate(result.agent);
       if (job.status === "done") {
         stop();
-        if (!result?.agent) {
-          const fresh = (await api.currentAgent()).agent;
-          if (fresh) onUpdate(fresh);
-        }
+        // Read the settled record once: `done` may arrive without the agent payload, and
+        // the chain decides on the closed sales in it.
+        const settled = result?.agent ?? (await api.currentAgent()).agent;
+        if (settled && !result?.agent) onUpdate(settled);
+        // The week starts on its own rather than making the reader find the plan panel
+        // and click again -- but only for a profile confirmed in this tab (a later
+        // "Refresh data" asks for data, not for another dozen billed model calls) and
+        // only when the closed sales are actually there: they are the plan's proof
+        // points, and a week built without them is weaker than one click's wait.
+        if (autoStart && settled?.portfolio) setPlanToken((token) => token + 1);
       } else if (job.status === "failed") {
         stop();
         setError(job.error ?? "Enrichment failed.");
@@ -474,20 +498,37 @@ function ProfileView({
         poll();
       }
     }, 10000);
-  }, [onUpdate, stop]);
+  }, [autoStart, onUpdate, stop]);
 
-  const enrich = useCallback(async () => {
-    if (running) return;
-    setRunning(true);
-    setError(null);
-    try {
-      const { jobId } = await api.enrichAgent(agent.id);
-      watch(jobId);
-    } catch (err) {
-      setRunning(false);
-      setError(err instanceof ApiError ? err.message : "Could not start enrichment.");
-    }
-  }, [agent.id, running, watch]);
+  // `sources` is which half to pull. Retrying closed sales must not re-buy the billed
+  // presence scrape, so both the automatic pull and each retry name what they want.
+  const enrich = useCallback(
+    async (sources: string[] = ["mls", "social"]) => {
+      if (running) return;
+      setRunning(true);
+      setError(null);
+      try {
+        const { jobId } = await api.enrichAgent(agent.id, sources);
+        watch(jobId);
+      } catch (err) {
+        setRunning(false);
+        setError(err instanceof ApiError ? err.message : "Could not start enrichment.");
+      }
+    },
+    [agent.id, running, watch],
+  );
+
+  // Confirming a candidate starts the pull it implied, once. The guard is a ref rather
+  // than a dependency so a state change mid-pull cannot start a second billed run, and
+  // a profile that already has data is left alone. Starting the pull sets state, so it
+  // is queued out of the effect body instead of rendering twice inside the commit.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoStart || autoStarted.current) return;
+    autoStarted.current = true;
+    if (agent.portfolio || agent.social || running) return;
+    queueMicrotask(() => void enrich());
+  }, [agent.portfolio, agent.social, autoStart, enrich, running]);
 
   const stopDossier = useCallback(() => {
     if (dossierTimer.current) clearInterval(dossierTimer.current);
@@ -610,11 +651,14 @@ function ProfileView({
   const never = !p && !s;
 
   // A failed half is a warning about the data, not an error in the app: the
-  // other half is still readable. It sits under the identity card because that
-  // is where the missing numbers would have been.
+  // other half is still readable. A half with no data at all says so in its own
+  // panel, so this line is kept for the case that panel cannot cover — a refresh
+  // that failed over numbers still on screen, which must not read as current.
   const partial = [
-    agent.mlsError && `Closed sales could not be pulled (${agent.mlsError}).`,
-    agent.socialError && `Online presence could not be checked (${agent.socialError}).`,
+    p && agent.mlsError &&
+      `Closed sales could not be refreshed (${agent.mlsError}) — the figures below are from the last successful pull.`,
+    s && agent.socialError &&
+      `Online presence could not be refreshed (${agent.socialError}) — the accounts below are from the last successful pull.`,
   ].filter(Boolean) as string[];
 
   // Only the two MLS-record counts live here. Closed sales and median sold
@@ -627,6 +671,14 @@ function ProfileView({
     tiles.push({ label: "Buyer-side", value: num(agent.buyerSideCount) });
 
   const location = [agent.city, agent.state].filter(Boolean).join(", ");
+
+  // The two halves of the record, in the order they read, for the panel that stands in
+  // for a portfolio nobody could pull. A side that was never counted is left out rather
+  // than printed as zero.
+  const knownCounts = [
+    agent.listingSideCount != null ? `${num(agent.listingSideCount)} listing-side` : null,
+    agent.buyerSideCount != null ? `${num(agent.buyerSideCount)} buyer-side` : null,
+  ].filter(Boolean) as string[];
 
   return (
     <div className="space-y-4">
@@ -728,74 +780,54 @@ function ProfileView({
       {error && <Alert>{error}</Alert>}
 
       {/* First-run --------------------------------------------------------- */}
-      {never && (
+      {/* While a pull is running the two panels below stand in for this card, so the
+          page keeps its shape and each half appears where it will stay. A failed pull
+          shows them too: each names its own reason and retries on its own. */}
+      {never && !running && !agent.mlsError && !agent.socialError && (
         <Panel>
           <PanelHead
-            title={running ? "Pulling your data" : "Nothing pulled yet"}
-            description={
-              running
-                ? undefined
-                : "Two halves, pulled separately. You can rebuild either one later without redoing the other."
-            }
-            meta={
-              running ? undefined : (
-                <StatusChip tone="muted">30–90 s · a few cents</StatusChip>
-              )
-            }
+            title="Nothing pulled yet"
+            description="Two halves, pulled separately. You can rebuild either one later without redoing the other."
+            meta={<StatusChip tone="muted">30–90 s · a few cents</StatusChip>}
           />
-          {running ? (
-            <div className="px-5 pb-5" aria-live="polite">
-              <p className="text-meta font-medium">{stage ?? "Working…"}</p>
-              <div className="mt-3 space-y-2" aria-hidden>
-                <div className="shimmer h-3 w-full rounded" />
-                <div className="shimmer h-3 w-2/3 rounded" />
-              </div>
+          <div className="px-5 pb-5">
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {[
+                {
+                  title: "Closed sales",
+                  body: "Every closed deal the MLS can tie to you — prices, days on market, buyer vs. seller side.",
+                },
+                {
+                  title: "Online presence",
+                  body: "Website, Instagram, TikTok, Facebook, LinkedIn and live ads — only where the match is verified.",
+                },
+              ].map((item) => (
+                <li key={item.title} className="panel-2 p-3.5">
+                  <div className="text-meta font-medium">{item.title}</div>
+                  <p className="mt-1 text-meta leading-relaxed text-muted">
+                    {item.body}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => void enrich()}
+                className="btn btn-primary h-11 lg:h-10 px-5 text-body"
+              >
+                Pull my profile and build my week
+              </button>
+              <span className="text-meta text-muted">
+                Nothing is published; this only fills the page.
+              </span>
             </div>
-          ) : (
-            <div className="px-5 pb-5">
-              <ul className="grid gap-2 sm:grid-cols-2">
-                {[
-                  {
-                    title: "Closed sales",
-                    body: "Every closed deal the MLS can tie to you — prices, days on market, buyer vs. seller side.",
-                  },
-                  {
-                    title: "Online presence",
-                    body: "Website, Instagram, TikTok, Facebook, LinkedIn and live ads — only where the match is verified.",
-                  },
-                ].map((item) => (
-                  <li key={item.title} className="panel-2 p-3.5">
-                    <div className="text-meta font-medium">{item.title}</div>
-                    <p className="mt-1 text-meta leading-relaxed text-muted">
-                      {item.body}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <button
-                  onClick={enrich}
-                  disabled={running}
-                  className="btn btn-primary h-11 lg:h-10 px-5 text-body"
-                >
-                  Pull my profile
-                </button>
-                <span className="text-meta text-muted">
-                  Nothing is published; this only fills the page.
-                </span>
-              </div>
-            </div>
-          )}
+          </div>
         </Panel>
       )}
 
       {/* Body -------------------------------------------------------------- */}
-      {(p || s) && (
-        <div
-          className={`grid items-start gap-4 ${
-            s ? "xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
-          }`}
-        >
+      {(p || s || running || agent.mlsError || agent.socialError) && (
+        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-4">
             <DossierPanel
               dossier={agent.dossier}
@@ -804,24 +836,77 @@ function ProfileView({
               error={dossierError ?? agent.dossierError}
               onBuild={buildDossier}
             />
-            {p && <Portfolio p={p} />}
+            {p ? (
+              <Portfolio p={p} />
+            ) : running ? (
+              <PendingPanel
+                icon="▤"
+                title="Closed sales"
+                description="Matched to your MLS identity, not to your name."
+                state={stage ?? "Pulling your closed sales"}
+              />
+            ) : (
+              <MissingPanel
+                icon="▤"
+                title="Closed sales"
+                description="Matched to your MLS identity, not to your name."
+                failed={Boolean(agent.mlsError)}
+                reason={agent.mlsError ?? "Not pulled for this profile yet."}
+                // The MLS record still counted this agent's transactions even when the
+                // sold-record query failed, so the panel says what is known instead of
+                // standing empty. Only the sides that were actually counted are named:
+                // an uncounted side is unknown, never zero.
+                detail={
+                  knownCounts.length
+                    ? `Deals on your MLS record: ${knownCounts.join(" and ")}. Prices, dates and addresses come from the portfolio query, which is the part that did not answer.`
+                    : null
+                }
+                action="Retry closed sales"
+                onRetry={() => void enrich(["mls"])}
+              />
+            )}
           </div>
 
-          {s && (
-            <div className="min-w-0 space-y-4 xl:sticky xl:top-[calc(var(--header-h)+16px)]">
+          <div className="min-w-0 space-y-4 xl:sticky xl:top-[calc(var(--header-h)+16px)]">
+            {s ? (
               <Presence s={s} />
-            </div>
-          )}
+            ) : running ? (
+              <PendingPanel
+                icon="◍"
+                title="Online presence"
+                description="Only accounts matched to you — a namesake is not counted."
+                state={stage ?? "Checking your online presence"}
+              />
+            ) : (
+              <MissingPanel
+                icon="◍"
+                title="Online presence"
+                description="Only accounts matched to you — a namesake is not counted."
+                failed={Boolean(agent.socialError)}
+                reason={agent.socialError ?? "Not pulled for this profile yet."}
+                action="Check online presence"
+                onRetry={() => void enrich(["social"])}
+              />
+            )}
+          </div>
         </div>
       )}
 
-      {agent.dossier || p || s ? <AgentMarketing key={agent.id} agent={agent} /> : null}
+      {agent.dossier || p || s ? (
+        <AgentMarketing
+          key={agent.id}
+          agent={agent}
+          // The week starts once the record is complete; until then the panel says why.
+          autoBuild={planToken}
+          waiting={running ? (stage ?? "Waiting for your record") : null}
+        />
+      ) : null}
 
       {/* Provenance -------------------------------------------------------- */}
       {!never && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/70 pt-4">
           <button
-            onClick={enrich}
+            onClick={() => void enrich()}
             disabled={running}
             className="btn btn-ghost h-11 lg:h-8 px-3 text-meta"
             aria-live="polite"
@@ -847,6 +932,119 @@ function ProfileView({
 /* --------------------------------------------------------------------------
  * Presentation helpers
  * ------------------------------------------------------------------------ */
+
+/**
+ * A half whose answer is not here yet. It holds the space the real panel will take, so
+ * the page has its shape before the network does and nothing jumps when a half lands.
+ * Only ever rendered while a pull is running: a failed one uses `MissingPanel`.
+ */
+function PendingPanel({
+  icon,
+  title,
+  description,
+  state,
+}: {
+  icon: string;
+  title: string;
+  description: string;
+  /** What is happening, in the backend's own words. */
+  state: string;
+}) {
+  return (
+    <Panel>
+      <PanelHead
+        icon={icon}
+        title={title}
+        description={description}
+        meta={<StatusChip tone="muted">Pulling</StatusChip>}
+        className="border-b border-line/70"
+      />
+      <div className="px-5 pt-4 pb-5">
+        <div className="grid grid-cols-3 gap-2.5">
+          {[0, 1, 2].map((slot) => (
+            <div
+              key={slot}
+              className="rounded-control border border-line bg-card2/60 px-3 py-2.5"
+            >
+              <Skeleton className="h-2 w-10" />
+              <Skeleton className="mt-2 h-3.5 w-14" />
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 space-y-2">
+          <Skeleton className="h-3 w-full" />
+          <Skeleton className="h-3 w-4/5" />
+          <Skeleton className="h-3 w-2/3" />
+        </div>
+        <p className="mt-3 text-eyebrow leading-snug text-muted" role="status" aria-live="polite">
+          {state}…
+        </p>
+      </div>
+    </Panel>
+  );
+}
+
+/**
+ * A half that could not be pulled, or was never pulled. No skeleton: a shimmer over a
+ * failed lookup reads as "still working" when nothing is coming, which is what a reader
+ * waiting on an empty page already misreads. It says what happened, says it is a limit of
+ * the lookup rather than a verdict about them, and re-pulls only this half — the presence
+ * scrape is billed, so retrying closed sales must not buy it again.
+ */
+function MissingPanel({
+  icon,
+  title,
+  description,
+  reason,
+  detail,
+  failed,
+  action,
+  onRetry,
+}: {
+  icon: string;
+  title: string;
+  description: string;
+  reason: string;
+  /** What is still known, so the panel is not an error and nothing else. */
+  detail?: string | null;
+  failed: boolean;
+  action: string;
+  onRetry: () => void;
+}) {
+  return (
+    <Panel>
+      <PanelHead
+        icon={icon}
+        title={title}
+        description={description}
+        meta={
+          <StatusChip tone={failed ? "warn" : "muted"}>
+            {failed ? "Couldn't check" : "Not pulled"}
+          </StatusChip>
+        }
+        className="border-b border-line/70"
+      />
+      <div className="px-5 py-4">
+        <p className={`max-w-[72ch] text-body leading-snug ${failed ? "text-warn" : "text-muted"}`}>
+          {reason}
+        </p>
+        {detail && (
+          <p className="mt-2 max-w-[72ch] text-meta leading-relaxed text-foreground/75">
+            {detail}
+          </p>
+        )}
+        <p className="mt-1.5 max-w-[72ch] text-meta leading-relaxed text-muted">
+          {failed
+            ? "This is a limit of the lookup, not a verdict about you. Nothing was invented to fill the gap."
+            : "Nothing has been pulled for this half yet."}
+        </p>
+        <button onClick={onRetry} className="btn btn-ghost mt-3.5 h-11 px-3 text-meta">
+          {action}
+        </button>
+      </div>
+    </Panel>
+  );
+}
 
 const nf = new Intl.NumberFormat("en-US");
 

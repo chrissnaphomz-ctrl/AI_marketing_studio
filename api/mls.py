@@ -59,6 +59,16 @@ def post(endpoint: str, payload: dict, key: str, timeout: int = 90) -> tuple[int
         status = exc.code
     except urllib.error.URLError as exc:
         raise MlsError(f"network error reaching the MLS API: {exc.reason}") from exc
+    except TimeoutError as exc:
+        # A stall *while reading the body* is not a URLError: urllib only wraps the
+        # connect and the response headers, so a slow answer arrives as a bare socket
+        # timeout. It has to become an MlsError, or it escapes the callers that turn one
+        # bad query into a warning and takes the whole record with it -- which is
+        # exactly what one 90 s stall did to a complete closed-sales pull.
+        raise MlsError(f"the MLS API did not finish answering within {timeout} s") from exc
+    except OSError as exc:
+        # A reset or closed connection mid-read is the same kind of event.
+        raise MlsError(f"the MLS API connection failed while reading the answer: {exc}") from exc
 
     try:
         return status, json.loads(raw)
@@ -84,6 +94,10 @@ def fetch_image(url: str, token: str, timeout: int = 60) -> bytes:
         raise MlsError(f"photo CDN HTTP {exc.code}: {body}") from exc
     except urllib.error.URLError as exc:
         raise MlsError(f"photo CDN network error: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise MlsError(f"photo CDN did not finish within {timeout} s") from exc
+    except OSError as exc:
+        raise MlsError(f"photo CDN connection failed while reading: {exc}") from exc
 
 
 # --------------------------------------------------------------------------- #

@@ -139,7 +139,8 @@ and reviewable in a test.
 
 Each stage is one gateway call, with its own skill slice and its own output contract —
 except S4, which the shipped code (`api/skill_campaign.py`) runs as one call per day, up
-to three at a time. Stages S1–S4 and S8 exist today; S0, S5, S6, S7 are new.
+to `AMS_CAMPAIGN_DAY_WORKERS` (five by default) at a time. Stages S1–S4 and S8 exist
+today; S0, S5, S6, S7 are new.
 
 | Stage | Existing code | Skill slice | Output |
 | --- | --- | --- | --- |
@@ -171,18 +172,29 @@ marked done.
 
 ### 3.4 The shipped pipeline, and how a page watches it
 
-`build()` in `api/skill_campaign.py` runs context → outline → days → email sequence →
+`build()` in `api/skill_campaign.py` runs context → outline → days + email sequence +
 playbooks → copy review → deterministic gates. It reports progress through two optional
 callbacks: `progress(message)` for the stage line and `on_event(event)` for finished work.
 
 - **Days are one call each.** `_generate_days` submits one `days_batches` call per date on
-  a `ThreadPoolExecutor` of `DAY_WORKERS = 3`, and returns them in day order however they
-  finish. A failed day keeps its single-day retry inside `days_batches`, so splitting is a
-  property of the call rather than a fallback stage.
+  a `ThreadPoolExecutor` of `DAY_WORKERS = config.CAMPAIGN_DAY_WORKERS`, and returns them in
+  day order however they finish. A failed day keeps its single-day retry inside
+  `days_batches`, so splitting is a property of the call rather than a fallback stage.
+- **The sequence and the playbooks overlap the days.** Both read the context and the
+  agent record, not the written days, so `build` submits them alongside `_generate_days`
+  through `_staged`, which is the same retry-and-validate loop as a value instead of
+  control flow. The plan then takes the slowest stage rather than the sum of three. A
+  failure is still reported in the old order (days, then sequence, then playbooks), and
+  only the day writes publish progress so the stage line does not flicker.
 - **Each finished day is emitted immediately** as `{"type": "day", "day": {...}}`. QA
   repairs emit the corrected day again with `"repaired": True`. Context and the outline
   are emitted the same way. Nothing is saved before the gates pass: an emitted day is a
   draft, and the UI labels it as one.
+- **A repair round runs its days at once.** `_repair_days` submits one `_repair_day` per
+  failing day (up to `DAY_WORKERS`) because each repair reads only its own outline slot
+  and its own findings. Measured 2026-12-23: six failing days on a sequential loop cost
+  180 s of a 327 s run; the same round is the slowest repair instead of the sum. The list
+  is written from one thread in day order, and a repaired day is emitted as it lands.
 - **Failure is still all-or-nothing.** A `QAError` emits nothing new and stores nothing;
   the job ends `failed` with the full report, and any draft already emitted stays labelled
   as a draft.

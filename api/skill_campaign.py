@@ -12,6 +12,11 @@ two contact fields removed.
 Days are written one per call and up to `DAY_WORKERS` calls run at once, so the
 streaming route in `api/app.py` can show each finished day while the rest are still
 being written, and the whole week finishes sooner than three sequential batches did.
+
+The sequence and the playbooks read the context, not the written days, so they run
+alongside the day calls rather than queueing behind them: the plan is ready after the
+slowest stage instead of after the sum of them. The QA repairs do the same — one call per
+failing day, all at once — because a repair reads only its own day and its own findings.
 """
 from __future__ import annotations
 
@@ -27,7 +32,7 @@ from . import config, gateway, skill_qa, skill_roster
 MODEL = config.RESEARCH_MODEL
 MAX_TOKENS = 16_000
 TEMPERATURE = 0.4
-DAY_WORKERS = 3
+DAY_WORKERS = config.CAMPAIGN_DAY_WORKERS
 MAX_RETRIES = 3
 OUT_DIR = config.DATA_DIR / "skill-test"
 
@@ -533,6 +538,32 @@ def _write_day(record: dict, context: dict, settings: dict,
     return days_batches(record, context, settings, [(number, iso, weekday, slot)])[0]
 
 
+def _staged(name: str, call: Callable[[list[str]], dict],
+            validate: Callable[[dict], list]) -> tuple[dict | None, list[dict]]:
+    """One stage's own repair loop, as a value instead of control flow.
+
+    The loop is the same as the inline ones the context and outline stages keep: ask,
+    validate, and retry with the findings attached to the next prompt. Returning the
+    outcome instead of raising lets the caller run several stages at once and still
+    report a failure in a fixed order.
+    """
+    notes: list[str] = []
+    attempts: list[dict] = []
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            payload = call(notes)
+        except (ValueError, gateway.GatewayError) as exc:
+            notes = _stage_error(name, exc)
+            attempts.append({"attempt": attempt, "issues": notes})
+            continue
+        issues = validate(payload)
+        if not issues:
+            return payload, attempts
+        notes = [issue.message for issue in issues]
+        attempts.append({"attempt": attempt, "issues": notes})
+    return None, attempts
+
+
 def _generate_days(record: dict, context: dict, settings: dict,
                    dates: list[tuple[int, str, str]], slots: list[dict],
                    *, progress: Callable[[str], None] | None = None,
@@ -557,6 +588,41 @@ def _generate_days(record: dict, context: dict, settings: dict,
             _emit(on_event, {"type": "day", "day": day})
             _progress(progress, f"days {len(results)} of {len(items)}")
     return [results[number] for number in sorted(results)]
+
+
+def _repair_days(record: dict, context: dict, settings: dict, grouped: dict[int, list],
+                 days: list[dict], dates: list[tuple[int, str, str]],
+                 slots: list[dict], *, report: dict,
+                 on_event: Callable[[dict], None] | None = None) -> None:
+    """Rewrite every failing day at once, writing each fix back as it lands.
+
+    Repairs are independent: each one reads its own outline slot and its own findings,
+    so a round that failed six days costs the slowest repair rather than the sum of six,
+    which measured as the largest single block left in the run (180 s of 327 s). The list
+    is only written from this thread, in day order, and a repaired day is emitted the
+    moment it is ready so the reader never waits for the round to finish.
+    """
+    targets = [number for number in sorted(grouped) if 1 <= number <= len(days)]
+    if not targets:
+        return
+    workers = max(1, min(DAY_WORKERS, len(targets)))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="campaign-repair") as pool:
+        futures = {
+            pool.submit(_repair_day, record, context, settings, number,
+                        dates[number - 1], slots[number - 1], grouped[number]): number
+            for number in targets
+        }
+        for future in as_completed(futures):
+            number = futures[future]
+            try:
+                days[number - 1] = future.result()
+            except (gateway.GatewayError, ValueError) as exc:
+                # A repair that never came back leaves that day as it was, and its
+                # remaining findings fail the next pass, so the loop reports it.
+                report.setdefault("repairErrors", {})[number] = str(exc)[:200]
+                continue
+            report.setdefault("regenerated", []).append(number)
+            _emit(on_event, {"type": "day", "day": days[number - 1], "repaired": True})
 
 
 def build(agent_row: dict, settings: dict | None = None,
@@ -620,45 +686,42 @@ def build(agent_row: dict, settings: dict | None = None,
     slots = outline["slots"]
     _emit(on_event, {"type": "outline", "slots": slots})
 
-    # --- days ---------------------------------------------------------------
+    # --- days, sequence and playbooks --------------------------------------
+    # Three stages start together because they read the context and the outline, not
+    # each other. Only the day writes publish progress: three stages writing one label
+    # would make the line flicker, and the day count is what the reader is watching.
     _progress(progress, f"days 0 of {len(dates)}")
-    days = _generate_days(record, context, settings, dates, slots,
-                          progress=progress, on_event=on_event)
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="campaign-stage") as pool:
+        days_future = pool.submit(_generate_days, record, context, settings, dates, slots,
+                                  progress=progress, on_event=on_event)
+        sequence_future = pool.submit(
+            _staged, "sequence", lambda notes: sequence_stage(record, context, notes),
+            skill_qa.validate_sequence)
+        playbooks_future = pool.submit(
+            _staged, "playbooks", lambda notes: playbooks_stage(record, settings, notes),
+            lambda payload: skill_qa.validate_playbooks(payload, settings["channels"]))
+        # The days settle first: they are the stage the reader can see, and their
+        # failure is the one worth reporting before the two helper stages.
+        days = days_future.result()
+        sequence, sequence_attempts = sequence_future.result()
+        playbooks, playbook_attempts = playbooks_future.result()
 
-    # --- sequence and playbooks --------------------------------------------
-    _progress(progress, "sequence")
-    notes = []
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            sequence = sequence_stage(record, context, notes)
-        except (ValueError, gateway.GatewayError) as exc:
-            notes = _stage_error("sequence", exc)
-            report.setdefault("sequenceAttempts", []).append({"attempt": attempt, "issues": notes})
-            continue
-        issues = skill_qa.validate_sequence(sequence)
-        if not issues:
-            break
-        notes = [issue.message for issue in issues]
-        report.setdefault("sequenceAttempts", []).append({"attempt": attempt, "issues": notes})
-    else:
-        raise QAError({**report, "stage": "sequence", "issues": notes})
+    for key, attempts in (("sequenceAttempts", sequence_attempts),
+                          ("playbookAttempts", playbook_attempts)):
+        if attempts:
+            report.setdefault(key, []).extend(attempts)
+    # Report a missing sequence before a missing playbook, the order the stages ran in
+    # before they were overlapped, so the same broken run names the same stage.
+    for name, payload, attempts in (("sequence", sequence, sequence_attempts),
+                                    ("playbooks", playbooks, playbook_attempts)):
+        if payload is None:
+            raise QAError({**report, "stage": name,
+                           "issues": attempts[-1]["issues"] if attempts else []})
 
-    _progress(progress, "playbooks")
-    notes = []
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            playbooks = playbooks_stage(record, settings, notes)
-        except (ValueError, gateway.GatewayError) as exc:
-            notes = _stage_error("playbooks", exc)
-            report.setdefault("playbookAttempts", []).append({"attempt": attempt, "issues": notes})
-            continue
-        issues = skill_qa.validate_playbooks(playbooks, settings["channels"])
-        if not issues:
-            break
-        notes = [issue.message for issue in issues]
-        report.setdefault("playbookAttempts", []).append({"attempt": attempt, "issues": notes})
-    else:
-        raise QAError({**report, "stage": "playbooks", "issues": notes})
+    # The three stages above settle together, so the day count is already 7 of 7 while
+    # the copy checks are still running. Naming the check stage keeps the line from
+    # freezing on the last day write.
+    _progress(progress, "checks")
 
     # --- QA loop: only the days that fail are regenerated -------------------
     for attempt in range(1, MAX_RETRIES + 1):
@@ -688,15 +751,8 @@ def build(agent_row: dict, settings: dict | None = None,
         if not grouped:
             report["passed"] = True
             break
-        for number in sorted(grouped):
-            day = days[number - 1]
-            try:
-                days[number - 1] = _repair_day(record, context, settings, number, dates[number - 1],
-                                               slots[number - 1], grouped[number])
-                report.setdefault("regenerated", []).append(number)
-                _emit(on_event, {"type": "day", "day": days[number - 1], "repaired": True})
-            except (gateway.GatewayError, ValueError) as exc:
-                report.setdefault("repairErrors", {})[number] = str(exc)[:200]
+        _repair_days(record, context, settings, grouped, days, dates, slots,
+                     report=report, on_event=on_event)
         days = [day for day in days if day]
 
     # The last allowed attempt may have repaired its failing days. Give that repaired

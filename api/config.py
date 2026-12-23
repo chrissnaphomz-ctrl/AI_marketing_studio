@@ -84,6 +84,11 @@ TEXT_TIMEOUT_S = int(os.environ.get("AMS_TEXT_TIMEOUT", "120"))
 # parallel so the default ready-to-review build does not take an hour, while
 # keeping enough headroom for gateways with conservative rate limits.
 CAMPAIGN_IMAGE_WORKERS = max(1, min(4, int(os.environ.get("AMS_CAMPAIGN_IMAGE_WORKERS", "3"))))
+# One model call writes one day of the plan, and the days are independent, so the week
+# takes as many rounds as seven calls need at this width: five is two rounds instead of
+# three, and still leaves room for the sequence and playbook calls that now run beside
+# them. A day whose call is rejected retries on its own (see `days_batches`).
+CAMPAIGN_DAY_WORKERS = max(1, min(7, int(os.environ.get("AMS_CAMPAIGN_DAY_WORKERS", "5"))))
 
 DEFAULT_MAX_PHOTOS = int(os.environ.get("AMS_MAX_PHOTOS", "20"))
 

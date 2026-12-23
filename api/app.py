@@ -1713,7 +1713,7 @@ def start_agent_skill_campaign(agent_id: str, req: SkillCampaignRequest) -> dict
 
 
 _SKILL_STAGE_PROGRESS = {"context": 0.10, "outline": 0.20, "days": 0.55,
-                         "sequence": 0.75, "playbooks": 0.85, "qa": 0.92}
+                         "checks": 0.78, "sequence": 0.75, "playbooks": 0.85, "qa": 0.92}
 
 # One SSE connection covers at most this long, then closes and lets the client reconnect.
 # `uvicorn --reload` waits for open connections before restarting, so an unbounded stream
