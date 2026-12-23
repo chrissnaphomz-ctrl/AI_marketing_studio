@@ -127,6 +127,86 @@ def _emit(callback: Callable[[dict], None] | None, event: dict) -> None:
         callback(event)
 
 
+def _sold_lines(portfolio: dict) -> str:
+    """The closed sales as one line each, for the copy prompt to quote.
+
+    JSON invites re-derivation: a model reading a list of objects will carry one row's
+    price onto another row's address. The image prompt was fixed this way first, and on
+    2026-12-23 the same mistake appeared in the copy of an agent whose record holds eight
+    closings — "9411 Catawba … $1,090,000", a figure belonging to 13247 10th Street —
+    and survived two repair passes, failing the whole plan after three attempts.
+
+    One line per sale, address and figure together, and an explicit sentence for a price
+    the vendor did not publish, so "no price" cannot be read as "any price".
+    """
+    rows = [row for row in (portfolio.get("recentClosings") or [])
+            if isinstance(row, dict)]
+    stats = portfolio.get("stats") or {}
+    counts = portfolio.get("counts") or {}
+    if not rows and not counts:
+        return ""
+
+    head: list[str] = []
+    sides = [f"{counts[side]} {side}-side" for side in ("seller", "buyer")
+             if counts.get(side) is not None]
+    if sides:
+        head.append("Headline counts from the MLS record: " + ", ".join(sides) + ".")
+    if stats.get("medianSoldPrice"):
+        span = stats.get("priceRange")
+        head.append(
+            f"Medians across {stats.get('sampleSize')} sampled closings: sold price "
+            f"${stats['medianSoldPrice']:,}"
+            + (f", range ${span[0]:,}-${span[1]:,}" if span else "")
+            + (f", days on market {stats['medianDom']}"
+               if stats.get("medianDom") is not None else "")
+            + ".")
+
+    lines: list[str] = []
+    for row in rows:
+        where = ", ".join(part for part in (row.get("address"), row.get("city"),
+                                            row.get("state")) if part)
+        detail = [f"{row.get('side') or 'seller'} side",
+                  f"closed {row.get('soldDate') or 'date not published'}"]
+        if row.get("soldPrice") is not None:
+            detail.append(f"sold for ${int(row['soldPrice']):,}")
+        else:
+            detail.append("sold price not published — write no price for this sale")
+        if row.get("beds") is not None or row.get("baths") is not None \
+                or row.get("sqft") is not None:
+            size = ", ".join(part for part in (
+                f"{row['beds']} bd" if row.get("beds") is not None else "",
+                f"{row['baths']} ba" if row.get("baths") is not None else "",
+                f"{row['sqft']:,} sq ft" if row.get("sqft") is not None else "") if part)
+            if size:
+                detail.append(size)
+        lines.append(f"- {where}: " + "; ".join(detail))
+
+    if not lines:
+        return "\n".join(head)
+    return "\n".join(head + [
+        "",
+        "The closed sales you may cite, one sale per line. Take an address and every "
+        "figure beside it from the SAME line; never carry a price, a date or a size from "
+        "one line to another, and never combine two lines into one sale.",
+        *lines,
+    ])
+
+
+def _prompt_record(record: dict) -> str:
+    """The record as prompt text: its JSON, with the sold rows rendered as lines.
+
+    The rows are taken out of the JSON so the same sale is never stated two ways in one
+    prompt; everything else about the record still reads as JSON.
+    """
+    trimmed = json.loads(json.dumps(record))
+    portfolio = trimmed.get("portfolio")
+    if isinstance(portfolio, dict):
+        portfolio.pop("recentClosings", None)
+    sold = _sold_lines(record.get("portfolio") or {})
+    text = "The agent record:\n\n" + json.dumps(trimmed, indent=1)
+    return f"{text}\n\n{sold}" if sold else text
+
+
 def record_for_prompt(agent_row: dict) -> dict:
     """The record, minus the fields marketing copy never needs.
 
@@ -313,9 +393,7 @@ def days_stage(record: dict, context: dict, settings: dict,
         for note in fixes.get(number, []):
             brief.append(f"  MUST FIX: {note}")
     brief_text = "\n".join(brief)
-    user = f"""The agent record:
-
-{json.dumps(record, indent=1)}
+    user = f"""{_prompt_record(record)}
 
 The context already decided:
 {json.dumps(context, indent=1)}

@@ -123,9 +123,11 @@ class FakeModel:
         self.always_bad = always_bad
         self.fail_once = set(fail_once)
         self.calls = []
+        self.users = []
 
     def __call__(self, stage, system, user, max_tokens=None):
         self.calls.append(stage)
+        self.users.append((stage, user))
         if stage in self.fail_once and self.calls.count(stage) == 1:
             raise ValueError(f"{stage}: the model returned invalid JSON")
         if stage == "context":
@@ -298,6 +300,65 @@ class ReplyParsingTests(unittest.TestCase):
             sc._parse_reply(reply, "plan"),
             {"summary": "Katie's plan\nready", "items": [1, 2]},
         )
+
+
+class SoldLinePromptTests(unittest.TestCase):
+    """The closed sales reach the copy prompt as fact lines, not as nested JSON.
+
+    Nested JSON invited the model to carry one row's price onto another row's address: an
+    agent with eight closings quoted a $1,090,000 sale on the address of a $680,000 one,
+    and the mistake survived two repairs (2026-12-23).
+    """
+
+    def setUp(self):
+        self._real_ask = sc._ask
+
+    def tearDown(self):
+        sc._ask = self._real_ask
+
+    def record(self):
+        return {"portfolio": {
+            "counts": {"seller": 24, "buyer": None},
+            "stats": {"medianSoldPrice": 919000, "priceRange": [680000, 1090000],
+                      "medianDom": 104, "sampleSize": 8},
+            "recentClosings": [
+                {"address": "9411 Catawba Ave", "city": "Fontana", "state": "CA",
+                 "side": "seller", "soldDate": "2026-11-02", "soldPrice": 680000},
+                {"address": "13247 10th Street", "city": "Chino", "state": "CA",
+                 "side": "seller", "soldDate": "2026-09-19", "soldPrice": 1090000},
+                {"address": "9411 Catawba Ave", "city": "Fontana", "state": "CA",
+                 "side": "seller", "soldDate": "2026-09-28", "soldPrice": None},
+            ]}}
+
+    def test_each_closing_is_one_line_with_its_own_figures(self):
+        lines = [line for line in sc._sold_lines(self.record()["portfolio"]).splitlines()
+                 if line.startswith("- ")]
+        self.assertEqual(len(lines), 3)
+        self.assertIn("9411 Catawba Ave, Fontana, CA", lines[0])
+        self.assertIn("$680,000", lines[0])
+        self.assertIn("$1,090,000", lines[1])
+        self.assertNotIn("$1,090,000", lines[0])
+
+    def test_an_unpublished_price_is_stated_as_one(self):
+        lines = sc._sold_lines(self.record()["portfolio"])
+        self.assertIn("sold price not published — write no price for this sale", lines)
+        # A null count is "not checked", not zero.
+        self.assertIn("24 seller-side", lines)
+        self.assertNotIn("buyer-side", lines)
+
+    def test_the_json_carries_no_sold_rows(self):
+        prompt = sc._prompt_record(self.record())
+        self.assertIn('"medianSoldPrice": 919000', prompt)
+        self.assertNotIn("recentClosings", prompt)
+        self.assertIn("- 13247 10th Street, Chino, CA", prompt)
+
+    def test_the_day_prompt_gets_the_lines(self):
+        sc._ask = FakeModel(bad_first_attempt=())
+        sc.build(agent_row(), {"startDate": "2026-12-22"})
+        day_prompt = next(user for stage, user in sc._ask.users if _is_day_stage(stage))
+        self.assertNotIn('"recentClosings"', day_prompt)
+        self.assertIn("- 2120 Clark: seller side", day_prompt)
+        self.assertIn("sold for $905,000", day_prompt)
 
 
 if __name__ == "__main__":
