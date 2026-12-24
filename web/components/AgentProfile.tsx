@@ -24,29 +24,68 @@ type Phase =
       candidates: AgentCandidate[];
       /** Non-null when only one side of the deal answered. */
       partialError?: string | null;
-    }
-  | { step: "profile"; agent: AgentPayload };
+    };
 
-/**
- * Three states, one discriminated union. There is no wizard precedent in this
- * app and this does not need one -- the MLS does the disambiguating, so the
- * whole flow is search -> pick -> read.
- */
-export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
-  const [phase, setPhase] = useState<Phase>(
-    initial ? { step: "profile", agent: initial } : { step: "search" },
+export function AgentProfile({ initial, unavailable }: { initial: AgentPayload[]; unavailable: boolean }) {
+  const [panels, setPanels] = useState(() => initial.map((agent) => ({ agent, autoStart: false })));
+  const [searching, setSearching] = useState(false);
+  const [showUnavailable, setShowUnavailable] = useState(unavailable);
+  const panelQuery = panels.length
+    ? panels.map(({ agent }) => `agent=${encodeURIComponent(agent.id)}`).join("&")
+    : "agent=";
+
+  useEffect(() => {
+    if (!showUnavailable) window.history.replaceState(null, "", `?${panelQuery}`);
+  }, [panelQuery, showUnavailable]);
+
+  const updateAgent = useCallback((agent: AgentPayload) => {
+    setPanels((current) => current.map((panel) => panel.agent.id === agent.id ? { ...panel, agent } : panel));
+  }, []);
+
+  function openAgent(agent: AgentPayload) {
+    setPanels((current) => current.some((panel) => panel.agent.id === agent.id)
+      ? current
+      : [...current, { agent, autoStart: true }]);
+    setShowUnavailable(false);
+    setSearching(false);
+  }
+
+  function closeAgent(id: string) {
+    setPanels((current) => current.filter(({ agent }) => agent.id !== id));
+    setShowUnavailable(false);
+  }
+
+  return (
+    <div className="space-y-5">
+      {showUnavailable && <Alert tone="warn">Some requested agent profiles could not be loaded.</Alert>}
+      {panels.length > 0 && !searching && (
+        <div className="flex justify-end">
+          <button type="button" className="btn btn-primary h-11 px-4 text-meta" onClick={() => setSearching(true)}>
+            Open another agent
+          </button>
+        </div>
+      )}
+      {(searching || !panels.length) && (
+        <AgentSearch onPick={openAgent} onCancel={panels.length ? () => setSearching(false) : undefined} />
+      )}
+      <div className={panels.length > 1 ? "grid items-start gap-5 xl:grid-cols-2" : undefined}>
+        {panels.map(({ agent, autoStart }) => (
+          <section key={agent.id} aria-label={`${agent.name ?? "Agent"} profile`} className="@container/profile min-w-0">
+            <ProfileView agent={agent} autoStart={autoStart} onClose={() => closeAgent(agent.id)} onUpdate={updateAgent} />
+          </section>
+        ))}
+      </div>
+    </div>
   );
+}
+
+function AgentSearch({ onPick, onCancel }: { onPick: (agent: AgentPayload) => void; onCancel?: () => void }) {
+  const [phase, setPhase] = useState<Phase>({ step: "search" });
   const [name, setName] = useState("");
   const [zip, setZip] = useState("");
   const [brokerage, setBrokerage] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /**
-   * The id of a profile confirmed in this tab. Confirming is the user asking for their
-   * record — the page said "we pull your closed sales and your online presence" — so the
-   * pull starts on its own instead of waiting for a second button under a blank page.
-   */
-  const [wanted, setWanted] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   // Focus on a pointer device only: a phone autofocus opens the keyboard and
@@ -55,43 +94,6 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
     if (window.matchMedia("(min-width: 640px) and (pointer: fine)").matches) {
       searchRef.current?.focus({ preventScroll: true });
     }
-  }, []);
-
-  // A profile can be replaced in another tab (or while the API restarts with a
-  // different data directory). Without this check, this mounted page keeps the
-  // old agent id forever: the profile cards still look valid, but every child
-  // route correctly answers 404 "agent not found". Reconcile on mount and when
-  // the user returns to the tab; a failed check leaves the visible profile alone.
-  useEffect(() => {
-    let cancelled = false;
-
-    async function syncCurrentAgent() {
-      try {
-        const { agent } = await api.currentAgent();
-        if (cancelled) return;
-        setPhase((current) => {
-          if (current.step !== "profile") return current;
-          if (!agent) return { step: "search" };
-          if (agent.id === current.agent.id) return current;
-          return { step: "profile", agent };
-        });
-      } catch {
-        // The existing profile is more useful than replacing it with an outage.
-      }
-    }
-
-    function syncWhenVisible() {
-      if (document.visibilityState === "visible") void syncCurrentAgent();
-    }
-
-    void syncCurrentAgent();
-    window.addEventListener("focus", syncCurrentAgent);
-    document.addEventListener("visibilitychange", syncWhenVisible);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", syncCurrentAgent);
-      document.removeEventListener("visibilitychange", syncWhenVisible);
-    };
   }, []);
 
   async function search(event: React.FormEvent) {
@@ -134,27 +136,9 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
     setError(null);
     try {
       const res = await api.confirmAgent(phase.searchId, index);
-      setWanted(res.agentId);
-      setPhase({ step: "profile", agent: res.agent });
+      onPick(res.agent);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save that agent.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function startOver() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.clearAgent();
-      setWanted(null);
-      setPhase({ step: "search" });
-      setName("");
-      setZip("");
-      setBrokerage("");
-    } catch {
-      /* a failed clear leaves the old profile in place, which is safe */
     } finally {
       setBusy(false);
     }
@@ -165,17 +149,6 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
   function backToSearch() {
     setPhase({ step: "search" });
     setError(null);
-  }
-
-  if (phase.step === "profile") {
-    return (
-      <ProfileView
-        agent={phase.agent}
-        autoStart={wanted === phase.agent.id}
-        onStartOver={startOver}
-        onUpdate={(agent) => setPhase({ step: "profile", agent })}
-      />
-    );
   }
 
   const searching = phase.step === "search";
@@ -189,17 +162,21 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
   if (searching) {
     return (
       <div className="mx-auto w-full max-w-[720px] py-6 sm:py-10">
+        {onCancel && (
+          <div className="flex justify-end">
+            <button type="button" className="btn btn-ghost h-11 px-3 text-meta" onClick={onCancel} disabled={busy}>Cancel search</button>
+          </div>
+        )}
         <div className="text-center">
           <div className="mb-3 flex items-center justify-center gap-2 text-eyebrow tracking-[0.16em] text-muted uppercase">
             <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-accent" />
             Your profile
           </div>
           <h1 className="text-title leading-tight font-semibold tracking-tight">
-            Find yourself on the MLS
+            Find an agent on the MLS
           </h1>
           <p className="mx-auto mt-2.5 max-w-sm text-meta leading-relaxed text-muted">
-            We look you up by name, then pull your closed sales and your online
-            presence.
+            Search by name to open an agent’s closed sales, online presence, and campaign.
           </p>
         </div>
 
@@ -257,7 +234,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
             disabled={busy || name.trim().split(/\s+/).length < 2}
             className="btn btn-primary mt-4 h-11 w-full px-5 text-body"
           >
-            {busy ? "Searching the MLS…" : "Find me"}
+            {busy ? "Searching the MLS…" : "Find agent"}
           </button>
 
           <p
@@ -297,22 +274,22 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
             Your profile
           </div>
           <h1 className="text-title leading-tight font-semibold tracking-tight">
-            Which one is you?
+            Choose an agent
           </h1>
           <p className="mt-1.5 text-meta text-muted">
             <span className="tabular-nums">{count}</span> agent
             {count === 1 ? "" : "s"} match{" "}
-            <span className="text-foreground/80">{query}</span> — pick yourself,
-            nothing is preselected.
+            <span className="text-foreground/80">{query}</span>.
           </p>
         </div>
-        <button
+        <div className="flex flex-wrap gap-2"><button
           onClick={backToSearch}
           disabled={busy}
           className="btn btn-ghost h-11 lg:h-9 shrink-0 px-3 text-meta"
         >
           ← Edit search
         </button>
+        {onCancel && <button type="button" onClick={onCancel} disabled={busy} className="btn btn-ghost h-11 lg:h-9 px-3 text-meta">Cancel search</button>}</div>
       </div>
 
       {phase.step === "candidates" && phase.partialError && (
@@ -336,7 +313,7 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
             <button
               onClick={() => pick(i)}
               disabled={busy}
-              aria-label={`This is me — ${c.name}${c.brokerage ? `, ${c.brokerage}` : ""}`}
+              aria-label={`Open ${c.name}${c.brokerage ? `, ${c.brokerage}` : ""}`}
               className="group panel-2 flex w-full items-center gap-3 p-3.5 text-left transition-colors hover:border-[#3a3a45] hover:bg-card2 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:opacity-50"
             >
               <Monogram name={c.name} size="sm" />
@@ -395,19 +372,20 @@ export function AgentProfile({ initial }: { initial: AgentPayload | null }) {
 function ProfileView({
   agent,
   autoStart,
-  onStartOver,
+  onClose,
   onUpdate,
 }: {
   agent: AgentPayload;
   /** True when this profile was confirmed in this tab, so the pull starts by itself. */
   autoStart: boolean;
-  onStartOver: () => void;
+  onClose: () => void;
   onUpdate: (agent: AgentPayload) => void;
 }) {
   const [running, setRunning] = useState(false);
   const [stage, setStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const mounted = useRef(true);
   const source = useRef<EventSource | null>(null);
   const streamFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   /**
@@ -449,7 +427,7 @@ function ProfileView({
         stop();
         // Read the settled record once: `done` may arrive without the agent payload, and
         // the chain decides on the closed sales in it.
-        const settled = result?.agent ?? (await api.currentAgent()).agent;
+        const settled = result?.agent ?? (await api.currentAgent(agent.id).catch(() => null))?.agent;
         if (settled && !result?.agent) onUpdate(settled);
         // The week starts on its own rather than making the reader find the plan panel
         // and click again -- but only for a profile confirmed in this tab (a later
@@ -498,7 +476,7 @@ function ProfileView({
         poll();
       }
     }, 10000);
-  }, [autoStart, onUpdate, stop]);
+  }, [agent.id, autoStart, onUpdate, stop]);
 
   // `sources` is which half to pull. Retrying closed sales must not re-buy the billed
   // presence scrape, so both the automatic pull and each retry name what they want.
@@ -509,7 +487,7 @@ function ProfileView({
       setError(null);
       try {
         const { jobId } = await api.enrichAgent(agent.id, sources);
-        watch(jobId);
+        if (mounted.current) watch(jobId);
       } catch (err) {
         setRunning(false);
         setError(err instanceof ApiError ? err.message : "Could not start enrichment.");
@@ -552,7 +530,7 @@ function ProfileView({
       if (job.status === "done") {
         stopDossier();
         if (!result?.agent) {
-          const fresh = (await api.currentAgent()).agent;
+          const fresh = (await api.currentAgent(agent.id).catch(() => null))?.agent;
           if (fresh) onUpdate(fresh);
         }
       } else if (job.status === "failed") {
@@ -596,18 +574,19 @@ function ProfileView({
         poll();
       }
     }, 10000);
-  }, [onUpdate, stopDossier]);
+  }, [agent.id, onUpdate, stopDossier]);
 
   const buildDossier = useCallback(async (refresh: boolean) => {
     if (dossierRunning) return;
     setDossierError(null);
     try {
       const res = await api.makeDossier(agent.id, refresh);
+      if (!mounted.current) return;
       if (res.jobId) {
         watchDossier(res.jobId);
       } else {
         // Cached: the server declined to start a job because one is stored.
-        const fresh = await api.currentAgent();
+        const fresh = await api.currentAgent(agent.id);
         if (fresh.agent) onUpdate(fresh.agent);
       }
     } catch (err) {
@@ -622,7 +601,7 @@ function ProfileView({
   useEffect(() => {
     let cancelled = false;
     api
-      .currentAgent()
+      .currentAgent(agent.id)
       .then((res) => {
         if (cancelled) return;
         if (res.job?.jobId) watch(res.job.jobId);
@@ -637,13 +616,17 @@ function ProfileView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- adopt once, on mount
   }, []);
 
-  useEffect(() => () => {
-    if (timer.current) clearInterval(timer.current);
-    if (dossierTimer.current) clearInterval(dossierTimer.current);
-    source.current?.close();
-    dossierSource.current?.close();
-    if (streamFallback.current) clearTimeout(streamFallback.current);
-    if (dossierFallback.current) clearTimeout(dossierFallback.current);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (timer.current) clearInterval(timer.current);
+      if (dossierTimer.current) clearInterval(dossierTimer.current);
+      source.current?.close();
+      dossierSource.current?.close();
+      if (streamFallback.current) clearTimeout(streamFallback.current);
+      if (dossierFallback.current) clearTimeout(dossierFallback.current);
+    };
   }, []);
 
   const p = agent.portfolio;
@@ -749,14 +732,10 @@ function ProfileView({
 
             {/* A normal secondary action in the header row: top-right from sm,
                 full-width under the facts on a phone. No absolute positioning. */}
-            <button
-              onClick={onStartOver}
-              disabled={running || dossierRunning}
-              className="btn btn-ghost h-11 w-full shrink-0 px-3 text-meta sm:ml-auto sm:w-auto lg:h-10"
-              title="Clear this profile and search the MLS again"
-            >
-              Change profile
-            </button>
+            <div className="flex flex-wrap gap-1 sm:ml-auto">
+              <a href={`/profile?agent=${encodeURIComponent(agent.id)}`} target="_blank" rel="noreferrer" className="btn btn-ghost h-11 px-3 text-meta lg:h-10">Open in new tab</a>
+              <button type="button" onClick={onClose} className="btn btn-ghost h-11 px-3 text-meta lg:h-10" aria-label={`Close ${agent.name ?? "agent"} panel`}>Close panel</button>
+            </div>
           </div>
 
           {tiles.length > 0 && (
@@ -827,7 +806,7 @@ function ProfileView({
 
       {/* Body -------------------------------------------------------------- */}
       {(p || s || running || agent.mlsError || agent.socialError) && (
-        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="grid items-start gap-4 @4xl/profile:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-4">
             <DossierPanel
               dossier={agent.dossier}
@@ -837,7 +816,7 @@ function ProfileView({
               onBuild={buildDossier}
             />
             {p ? (
-              <Portfolio p={p} />
+              <Portfolio p={p} agentId={agent.id} />
             ) : running ? (
               <PendingPanel
                 icon="▤"
@@ -867,7 +846,7 @@ function ProfileView({
             )}
           </div>
 
-          <div className="min-w-0 space-y-4 xl:sticky xl:top-[calc(var(--header-h)+16px)]">
+          <div className="min-w-0 space-y-4 @4xl/profile:sticky @4xl/profile:top-[calc(var(--header-h)+16px)]">
             {s ? (
               <Presence s={s} />
             ) : running ? (
@@ -1109,7 +1088,7 @@ function when(at: number | null): string | null {
 
 /* -------------------------------------------------------------------------- */
 
-function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
+function Portfolio({ p, agentId }: { p: NonNullable<AgentPayload["portfolio"]>; agentId: string }) {
   const [allOpen, setAllOpen] = useState(false);
   // matchedKey null is the "we could not match you" state -- it must never
   // render as a confident zero. That is the one thing this feature must not do.
@@ -1175,7 +1154,7 @@ function Portfolio({ p }: { p: NonNullable<AgentPayload["portfolio"]> }) {
   const [primaryWarning, ...restWarnings] = p.warnings ?? [];
 
   return (
-    <Panel id="closed-sales">
+    <Panel id={`closed-sales-${agentId}`}>
       <PanelHead
         icon="▤"
         title="Closed sales"

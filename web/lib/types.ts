@@ -720,7 +720,7 @@ export type SkillDay = {
   placements: SkillPlacement[];
   followUp?: { publicReply?: string; privateReply?: string; question?: string };
   checklist: string[];
-  /** GPT Image outputs generated automatically for this day's non-reel pieces. */
+  /** Generated stills for this day, including a cover when Day 1 is a reel. */
   generatedMedia?: SkillGeneratedAsset[];
 };
 

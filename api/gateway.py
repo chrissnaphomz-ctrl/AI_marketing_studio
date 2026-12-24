@@ -18,6 +18,10 @@ class GatewayError(RuntimeError):
     """The gateway answered with an error we should surface to the user."""
 
 
+class GatewayTimeout(GatewayError):
+    """A text model request exceeded the configured socket timeout."""
+
+
 # Statuses that mean "ask again": no image was produced, so a retry costs nothing.
 _TRANSIENT_HTTP = {408, 409, 429, 500, 502, 503, 504}
 
@@ -33,7 +37,7 @@ def _headers(key: str) -> dict[str, str]:
 
 def chat(messages: list[dict], *, model: str | None = None, temperature: float = 0.7,
          max_tokens: int = 8000,
-         reasoning_effort: str | None = "low") -> str:
+         reasoning_effort: str | None = "low", timeout_s: int | None = None) -> str:
     """One chat completion. Returns the assistant text.
 
     These models reason before they answer, and that reasoning is billed against
@@ -68,14 +72,20 @@ def chat(messages: list[dict], *, model: str | None = None, temperature: float =
         headers={**_headers(key), "Content-Type": "application/json"},
         method="POST",
     )
+    timeout_s = config.TEXT_TIMEOUT_S if timeout_s is None else timeout_s
+    timeout_message = f"text model request timed out after {timeout_s} seconds"
     try:
-        with urllib.request.urlopen(request, timeout=config.TEXT_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(request, timeout=timeout_s) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:400]
         raise GatewayError(f"text model HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise GatewayTimeout(timeout_message) from exc
         raise GatewayError(f"text model network error: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise GatewayTimeout(timeout_message) from exc
     except json.JSONDecodeError as exc:
         raise GatewayError(f"text model returned non-JSON: {exc}") from exc
 

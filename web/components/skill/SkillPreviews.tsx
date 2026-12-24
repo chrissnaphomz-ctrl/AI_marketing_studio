@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type {
   AgentPayload,
   SkillCampaign,
@@ -20,10 +20,10 @@ type ImageGeneration = {
   automaticImages: boolean;
   imageStage: string | null;
   imageError: string | null;
-  onGenerateImage: (day: number, pieceId: string, refresh: boolean) => void;
+  onGenerateImage?: (day: number, pieceId: string, refresh: boolean) => void;
 };
 
-export const DAY_TABS: ReadonlyArray<TabItem<DayTab>> = [
+const DAY_TABS: ReadonlyArray<TabItem<DayTab>> = [
   { id: "preview", label: "Content preview" },
   { id: "captions", label: "Captions" },
   { id: "media", label: "Media prompts" },
@@ -153,6 +153,7 @@ function PlaceholderMedia({
   aspect?: string;
 }) {
   const asset = day && pieceId ? assetFor(day, pieceId) : undefined;
+  const generate = generation?.onGenerateImage;
   const thisBusy = Boolean(day && pieceId && generation?.imageBusy?.day === day.day && generation.imageBusy.pieceId === pieceId);
   const automatic = Boolean(generation?.automaticImages);
   const anyBusy = Boolean(generation?.imageBusy) || automatic;
@@ -180,8 +181,8 @@ function PlaceholderMedia({
           <span className="truncate text-eyebrow text-muted">Generated with {asset.model}</span>
           <div className="flex shrink-0 gap-1">
             <a href={assetSrc(asset)} download className="btn btn-ghost h-8 px-2 text-eyebrow">Download</a>
-            {generation && day && pieceId && (
-              <button type="button" disabled={anyBusy} onClick={() => generation.onGenerateImage(day.day, pieceId, true)} className="btn btn-ghost h-8 px-2 text-eyebrow">
+            {generate && day && pieceId && (
+              <button type="button" disabled={anyBusy} onClick={() => generate(day.day, pieceId, true)} className="btn btn-ghost h-8 px-2 text-eyebrow">
                 {thisBusy ? "Generating…" : "Regenerate"}
               </button>
             )}
@@ -214,15 +215,15 @@ function PlaceholderMedia({
                   ? (generation.imageStage ?? "Generating…")
                   : anyBusy
                     ? "GPT Image is finishing another visual…"
-                    : "No artwork yet — this piece is generated on demand."}
+                    : generation.imageStage ?? (generate ? "No artwork yet — this piece is generated on demand." : "Artwork pending")}
             </p>
             {/* Only each day's lead visual is generated automatically. An extra slide or
                 frame gets its own button, so a week costs seven images instead of sixteen
                 unless someone asks for the rest. */}
-            {!automatic && !anyBusy && (
+            {generate && !automatic && !anyBusy && (
               <button
                 type="button"
-                onClick={() => generation.onGenerateImage(day.day, pieceId, false)}
+                onClick={() => generate(day.day, pieceId, false)}
                 className="btn btn-ghost mt-2 h-9 px-3 text-eyebrow"
               >
                 Generate this visual
@@ -237,7 +238,8 @@ function PlaceholderMedia({
 
 export function DayWorkspace({
   day,
-  campaign,
+  context,
+  objective,
   agent,
   imageBusy,
   automaticImages,
@@ -246,12 +248,14 @@ export function DayWorkspace({
   onGenerateImage,
 }: {
   day: SkillDay;
-  campaign: SkillCampaign;
+  context: SkillCampaign["context"] | null;
+  objective?: string;
   agent: AgentPayload;
 } & ImageGeneration) {
   const [tab, setTab] = useState<DayTab>("preview");
+  const tabBase = useId();
+  const generation = { imageBusy, automaticImages, imageStage, imageError, onGenerateImage };
 
-  const tabBase = `skill-day-${day.day}`;
   return (
     <div>
       <Tabs
@@ -266,24 +270,26 @@ export function DayWorkspace({
         id={`${tabBase}-panel-${tab}`}
         role="tabpanel"
         aria-labelledby={`${tabBase}-tab-${tab}`}
-        className="min-h-[420px] p-4 sm:p-5"
+        className="min-h-[420px] space-y-7 p-4 sm:p-5"
       >
         {tab === "preview" && (
           <>
             {imageError && <p role="alert" className="mb-3 rounded-control border border-bad/35 bg-bad/[0.06] px-3 py-2 text-meta text-bad">{imageError}</p>}
-            <ContentPreview day={day} agent={agent} generation={{ imageBusy, automaticImages, imageStage, imageError, onGenerateImage }} />
+            <ContentPreview day={day} agent={agent} generation={generation} />
           </>
         )}
         {tab === "captions" && <CaptionWorkspace day={day} agent={agent} />}
         {tab === "media" && <MediaPromptWorkspace day={day} />}
-        {tab === "strategy" && <StrategyWorkspace day={day} campaign={campaign} />}
+        {tab === "strategy" && <StrategyWorkspace day={day} context={context} objective={objective} />}
       </div>
     </div>
   );
 }
 
-function ContentPreview({ day, agent, generation }: { day: SkillDay; agent: AgentPayload; generation: ImageGeneration }) {
-  if (day.format === "reel") return <ReelPreview day={day} />;
+function ContentPreview({ day, agent, generation }: {
+  day: SkillDay; agent: AgentPayload; generation: ImageGeneration;
+}) {
+  if (day.format === "reel") return <ReelPreview day={day} generation={generation} />;
   if (day.format === "carousel") return <CarouselPreview day={day} generation={generation} />;
   if (day.format === "story") return <StoryPreview day={day} generation={generation} />;
   if (day.format === "static") return <StaticPreview day={day} generation={generation} />;
@@ -364,7 +370,7 @@ function CarouselPreview({ day, generation }: { day: SkillDay; generation: Image
 
 type ReelView = "scenes" | "voiceover" | "overlays" | "prompts";
 
-function ReelPreview({ day }: { day: SkillDay }) {
+function ReelPreview({ day, generation }: { day: SkillDay; generation: ImageGeneration }) {
   const reel = day.creative?.reel;
   const [sceneIndex, setSceneIndex] = useState(0);
   const [view, setView] = useState<ReelView>("scenes");
@@ -378,21 +384,25 @@ function ReelPreview({ day }: { day: SkillDay }) {
     { id: "prompts", label: "Video prompts" },
   ];
   return (
-    <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)] lg:items-start">
-      <div className="mx-auto w-full max-w-[300px] lg:sticky lg:top-[calc(var(--header-h)+126px)]">
+    <div className="grid gap-5 @3xl:grid-cols-[300px_minmax(0,1fr)] @3xl:items-start">
+      <div className="mx-auto w-full max-w-[300px] @3xl:sticky @3xl:top-[calc(var(--header-h)+126px)]">
         <div className="relative aspect-[9/16] overflow-hidden rounded-[1.75rem] border border-line bg-[#0d0d12] p-3 shadow-2xl shadow-black/30">
           <div className="flex h-full flex-col overflow-hidden rounded-[1.25rem] border border-line bg-card2">
             <div className="flex items-center justify-between px-4 py-3 text-eyebrow text-muted">
               <span>REEL STORYBOARD</span><span>{scene?.at}</span>
             </div>
-            <PlaceholderMedia label={scene?.visual ?? "Scene visual"} />
+            {day.day === 1 && sceneIndex === 0
+              ? <PlaceholderMedia label={scene?.visual ?? "Reel cover"} day={day} pieceId="reel-cover" generation={generation} />
+              : <PlaceholderMedia label={scene?.visual ?? "Scene visual"} />}
             <div className="px-4 py-4">
               <p className="text-lg leading-snug font-semibold">{scene?.overlay || reel.hook}</p>
               <p className="mt-2 line-clamp-3 text-meta leading-relaxed text-muted">{scene?.spoken}</p>
             </div>
           </div>
         </div>
-        <p className="mt-2 text-center text-eyebrow text-muted">9:16 storyboard · not rendered media</p>
+        <p className="mt-2 text-center text-eyebrow text-muted">
+          {sceneIndex === 0 && assetFor(day, "reel-cover") ? "Reel cover and storyboard" : "9:16 storyboard"}
+        </p>
       </div>
 
       <div className="min-w-0">
@@ -467,7 +477,7 @@ function StoryPreview({ day, generation }: { day: SkillDay; generation: ImageGen
   const frame = frames[Math.min(index, Math.max(0, frames.length - 1))];
   if (!frame) return <NoPreview />;
   return (
-    <div className="grid gap-5 md:grid-cols-[280px_minmax(0,1fr)] md:items-center">
+    <div className="grid gap-5 @2xl:grid-cols-[280px_minmax(0,1fr)] @2xl:items-center">
       <div className="mx-auto aspect-[9/16] w-full max-w-[280px] rounded-[1.75rem] border border-line bg-card2 p-3">
         <div className="flex h-full flex-col overflow-hidden rounded-[1.25rem] border border-line bg-background">
           <div className="flex gap-1 px-3 pt-3">{frames.map((_, position) => <span key={position} className={`h-0.5 flex-1 rounded-full ${position <= index ? "bg-foreground/80" : "bg-line"}`} />)}</div>
@@ -504,6 +514,7 @@ function StoryMedia({
   const asset = assetFor(day, pieceId);
   const thisBusy = Boolean(generation.imageBusy?.day === day.day && generation.imageBusy.pieceId === pieceId);
   const anyBusy = Boolean(generation.imageBusy) || generation.automaticImages;
+  const generate = generation.onGenerateImage;
 
   const caption = (
     <>
@@ -535,14 +546,14 @@ function StoryMedia({
       />
       <div className="absolute inset-x-0 top-0 flex justify-end gap-1 p-2">
         <a href={assetSrc(asset)} download className="rounded-full bg-black/55 px-2.5 py-1 text-eyebrow text-white backdrop-blur">Download</a>
-        <button
+        {generate && <button
           type="button"
           disabled={anyBusy}
-          onClick={() => generation.onGenerateImage(day.day, pieceId, true)}
+          onClick={() => generate(day.day, pieceId, true)}
           className="rounded-full bg-black/55 px-2.5 py-1 text-eyebrow text-white backdrop-blur disabled:opacity-60"
         >
           {thisBusy ? "Generating…" : "Regenerate"}
-        </button>
+        </button>}
       </div>
     </div>
   );
@@ -556,7 +567,7 @@ function StaticPreview({ day, generation }: { day: SkillDay; generation: ImageGe
   // over the image, which would print every line twice.
   const hasArt = Boolean(assetFor(day, "static"));
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,520px)_minmax(240px,1fr)] lg:items-start">
+    <div className="grid gap-5 @2xl:grid-cols-[minmax(0,520px)_minmax(240px,1fr)] @2xl:items-start">
       <div className="mx-auto w-full max-w-[520px] overflow-hidden rounded-panel border border-line bg-card2">
         <PlaceholderMedia label={post.imagePrompt} day={day} pieceId="static" generation={generation} aspect="1 / 1" />
       </div>
@@ -595,7 +606,6 @@ function CaptionWorkspace({ day, agent }: { day: SkillDay; agent: AgentPayload }
   const [selected, setSelected] = useState(placements[0]?.channel ?? "");
   const placement = placements.find((item) => item.channel === selected) ?? placements[0];
   if (!placement) return <NoPreview />;
-  const hashtags = placement.caption.match(/#[\p{L}\p{N}_]+/gu) ?? [];
   return (
     <div>
       <div className="scroll-x flex gap-1 border-b border-line pb-2" role="tablist" aria-label="Platform captions">
@@ -604,14 +614,20 @@ function CaptionWorkspace({ day, agent }: { day: SkillDay; agent: AgentPayload }
           return <button key={`${item.channel}-${item.time}`} type="button" role="tab" aria-selected={active} onClick={() => setSelected(item.channel)} className={`flex min-h-11 shrink-0 items-center gap-2 rounded-control px-3 text-meta font-medium lg:min-h-9 ${active ? "bg-accent/15 text-foreground" : "text-muted hover:bg-card2 hover:text-foreground"}`}><PlatformMark channel={item.channel} />{PLATFORM_LABEL[item.channel.toLowerCase()] ?? item.channel}</button>;
         })}
       </div>
-      {placement.channel.toLowerCase() === "email" ? (
-        <EmailPlacementPreview placement={placement} day={day} />
-      ) : (
-        <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
-          <div className="rounded-control border border-line bg-background/45 p-4 sm:p-5"><div className="flex items-center gap-3 border-b border-line/70 pb-3"><PlatformMark channel={placement.channel} /><div><p className="text-meta font-medium">{agent.name}</p><p className="text-eyebrow text-muted">Recommended: {placement.time}</p></div><CopyButton text={placement.caption} label="Copy caption" /></div><p className="mt-4 whitespace-pre-wrap text-body leading-7 text-foreground/90">{placement.caption || "No caption supplied."}</p></div>
-          <aside className="space-y-4"><div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Call to action</p><p className="mt-1 text-meta leading-relaxed">{placement.cta || "No separate CTA supplied."}</p></div>{hashtags.length > 0 && <div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Hashtags</p><div className="mt-2 flex flex-wrap gap-1.5">{hashtags.map((tag, index) => <span key={`${tag}-${index}`} className="rounded-full border border-line px-2 py-1 text-eyebrow text-muted">{tag}</span>)}</div></div>}</aside>
-        </div>
-      )}
+      <PlacementCopy placement={placement} day={day} agent={agent} />
+    </div>
+  );
+}
+
+function PlacementCopy({ placement, day, agent }: { placement: SkillPlacement; day: SkillDay; agent: AgentPayload }) {
+  const hashtags = placement.caption.match(/#[\p{L}\p{N}_]+/gu) ?? [];
+  if (placement.channel.toLowerCase() === "email") {
+    return <EmailPlacementPreview placement={placement} day={day} />;
+  }
+  return (
+    <div className="mt-3 grid gap-4 @2xl:grid-cols-[minmax(0,1fr)_220px]">
+      <div className="rounded-control border border-line bg-background/45 p-4 sm:p-5"><div className="flex items-center gap-3 border-b border-line/70 pb-3"><PlatformMark channel={placement.channel} /><div><p className="text-meta font-medium">{agent.name}</p><p className="text-eyebrow text-muted">Recommended: {placement.time}</p></div><CopyButton text={placement.caption} label="Copy caption" /></div><p className="mt-4 whitespace-pre-wrap text-body leading-7 text-foreground/90">{placement.caption || "No caption supplied."}</p></div>
+      <aside className="space-y-4"><div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Call to action</p><p className="mt-1 text-meta leading-relaxed">{placement.cta || "No separate CTA supplied."}</p></div>{hashtags.length > 0 && <div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Hashtags</p><div className="mt-2 flex flex-wrap gap-1.5">{hashtags.map((tag, index) => <span key={`${tag}-${index}`} className="rounded-full border border-line px-2 py-1 text-eyebrow text-muted">{tag}</span>)}</div></div>}</aside>
     </div>
   );
 }
@@ -631,9 +647,9 @@ type PromptItem = { id: string; label: string; meta: string; prompt: string; neg
 
 function promptsFor(day: SkillDay): PromptItem[] {
   const prompts: PromptItem[] = [];
-  day.creative?.reel?.scenes.forEach((scene, index) => prompts.push({ id: `reel-${index}`, label: `Scene ${index + 1}`, meta: `${scene.at} · video`, prompt: scene.videoPrompt || scene.visual, negative: scene.negative }));
-  day.creative?.carousel?.slides.forEach((slide, index) => prompts.push({ id: `slide-${index}`, label: `Slide ${index + 1}`, meta: "image", prompt: slide.imagePrompt }));
-  day.creative?.story?.frames.forEach((frame, index) => prompts.push({ id: `story-${index}`, label: `Story ${index + 1}`, meta: "vertical video", prompt: frame.videoPrompt || frame.visual }));
+  day.creative?.reel?.scenes?.forEach((scene, index) => prompts.push({ id: `reel-${index}`, label: `Scene ${index + 1}`, meta: `${scene.at} · video`, prompt: scene.videoPrompt || scene.visual, negative: scene.negative }));
+  day.creative?.carousel?.slides?.forEach((slide, index) => prompts.push({ id: `slide-${index}`, label: `Slide ${index + 1}`, meta: "image", prompt: slide.imagePrompt }));
+  day.creative?.story?.frames?.forEach((frame, index) => prompts.push({ id: `story-${index}`, label: `Story ${index + 1}`, meta: "vertical video", prompt: frame.videoPrompt || frame.visual }));
   if (day.creative?.static) prompts.push({ id: "static", label: "Static creative", meta: "image", prompt: day.creative.static.imagePrompt, negative: day.creative.static.negative });
   day.media.forEach((item) => prompts.push({ id: `media-${item.id}`, label: item.id, meta: [item.kind, item.aspect, item.seconds ? `${item.seconds}s` : ""].filter(Boolean).join(" · "), prompt: item.prompt || item.note || "" }));
   return prompts.filter((item) => item.prompt);
@@ -647,10 +663,16 @@ function MediaPromptWorkspace({ day }: { day: SkillDay }) {
   );
 }
 
-function StrategyWorkspace({ day, campaign }: { day: SkillDay; campaign: SkillCampaign }) {
+function StrategyWorkspace({ day, context, objective }: {
+  day: SkillDay;
+  context: SkillCampaign["context"] | null;
+  objective?: string;
+}) {
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(260px,0.7fr)]">
-      <div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Why this post exists</p><h3 className="mt-1 text-heading font-semibold">{day.objective}</h3><p className="mt-3 text-body leading-relaxed text-foreground/80">{day.rationale}</p>{day.evidence.length > 0 && <div className="mt-5"><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Evidence used</p><ul className="mt-2 space-y-2">{day.evidence.map((item, index) => <li key={index} className="flex gap-2 text-meta leading-relaxed"><span aria-hidden className="mt-2 h-1 w-1 shrink-0 rounded-full bg-accentsoft" />{item}</li>)}</ul></div>}<Disclosure summary="Full campaign brief" meta={day.topic}><div className="space-y-2 text-meta leading-relaxed text-muted"><p><span className="font-medium text-foreground/75">Concept:</span> {day.concept}</p><p><span className="font-medium text-foreground/75">Topic:</span> {day.topic}</p>{day.creative?.reel?.assembly && <p><span className="font-medium text-foreground/75">Assembly:</span> {day.creative.reel.assembly}</p>}</div></Disclosure><Disclosure summary="Campaign direction" meta={campaign.context.offer?.name ?? campaign.campaign.objective}><div className="space-y-2 text-meta leading-relaxed text-muted"><p><span className="font-medium text-foreground/75">Audience:</span> {campaign.context.audience}</p><p><span className="font-medium text-foreground/75">Positioning:</span> {campaign.context.positioning}</p><p><span className="font-medium text-foreground/75">Voice:</span> {campaign.context.voice.join(", ")}</p></div></Disclosure></div>
+    <div className="grid gap-6 @2xl:grid-cols-[minmax(0,1fr)_minmax(260px,0.7fr)]">
+      <div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Why this post exists</p><h3 className="mt-1 text-heading font-semibold">{day.objective}</h3><p className="mt-3 text-body leading-relaxed text-foreground/80">{day.rationale}</p>{day.evidence.length > 0 && <div className="mt-5"><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Evidence used</p><ul className="mt-2 space-y-2">{day.evidence.map((item, index) => <li key={index} className="flex gap-2 text-meta leading-relaxed"><span aria-hidden className="mt-2 h-1 w-1 shrink-0 rounded-full bg-accentsoft" />{item}</li>)}</ul></div>}<Disclosure summary="Full campaign brief" meta={day.topic}><div className="space-y-2 text-meta leading-relaxed text-muted"><p><span className="font-medium text-foreground/75">Concept:</span> {day.concept}</p><p><span className="font-medium text-foreground/75">Topic:</span> {day.topic}</p>{day.creative?.reel?.assembly && <p><span className="font-medium text-foreground/75">Assembly:</span> {day.creative.reel.assembly}</p>}</div></Disclosure>
+        {context && <Disclosure summary="Campaign direction" meta={context.offer?.name ?? objective}><div className="space-y-2 text-meta leading-relaxed text-muted"><p><span className="font-medium text-foreground/75">Audience:</span> {context.audience}</p><p><span className="font-medium text-foreground/75">Positioning:</span> {context.positioning}</p><p><span className="font-medium text-foreground/75">Voice:</span> {context.voice.join(", ")}</p></div></Disclosure>}
+      </div>
       <aside className="space-y-5 border-t border-line pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">{day.followUp && <div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Follow-up</p><dl className="mt-2 space-y-3 text-meta">{day.followUp.publicReply && <div><dt className="text-muted">Public reply</dt><dd className="mt-0.5 leading-relaxed">{day.followUp.publicReply}</dd></div>}{day.followUp.privateReply && <div><dt className="text-muted">Private reply</dt><dd className="mt-0.5 leading-relaxed">{day.followUp.privateReply}</dd></div>}{day.followUp.question && <div><dt className="text-muted">Question</dt><dd className="mt-0.5 leading-relaxed">{day.followUp.question}</dd></div>}</dl></div>}{day.checklist.length > 0 && <div><p className="text-eyebrow tracking-[0.12em] text-muted uppercase">Publish checklist</p><ul className="mt-2 space-y-2">{day.checklist.map((item, index) => <li key={index} className="flex gap-2 text-meta leading-relaxed"><span aria-hidden className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border border-line text-[9px] text-muted">{index + 1}</span>{item}</li>)}</ul></div>}</aside>
     </div>
   );

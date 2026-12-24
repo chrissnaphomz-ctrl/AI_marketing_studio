@@ -185,14 +185,14 @@ export const api = {
     );
   },
 
-  currentAgent() {
+  currentAgent(agentId?: string) {
     return request<{
       agent: AgentPayload | null;
       /** A still-running enrichment, so the page can reattach after a reload. */
       job?: { jobId: string; status: string; sources: string[] } | null;
       /** Same, for the public-record dossier. */
       dossierJob?: { jobId: string; status: string } | null;
-    }>("/api/agents/current");
+    }>(`/api/agents/${agentId ? encodeURIComponent(agentId) : "current"}`);
   },
 
   makeDossier(agentId: string, refresh = false) {

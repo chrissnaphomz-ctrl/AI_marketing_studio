@@ -5,9 +5,12 @@ assert what the loop does: which day gets regenerated, how many attempts it take
 nothing is saved when a day never passes.
 """
 
+import io
 import json
 import re
 import unittest
+from urllib.error import URLError
+from unittest.mock import patch
 
 sc = None  # imported in setUpModule: importing api.config at discovery time would bind
            # the real DATA_DIR before the export tests set their temporary one.
@@ -235,6 +238,25 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(model.calls.count("day 1"), 2)
         self.assertEqual(sum(1 for stage in model.calls if _is_day_stage(stage)), 8)
 
+    def test_a_timed_out_day_retries_with_the_campaign_timeout(self):
+        slot = outline_payload()["slots"][4]
+        day = day_payload(5, "2026-12-27", "Sunday", slot["concept"],
+                          slot["format"], slot["objective"], slot["cta"])
+        body = json.dumps({"choices": [{"message": {"content": json.dumps({"days": [day]})},
+                                        "finish_reason": "stop"}]}).encode()
+        settings = {"channels": ["instagram"], "area": "Long Beach", "objective": "inquiries"}
+        timeout = TimeoutError("The read operation timed out")
+        for failure in (timeout, URLError(timeout)):
+            with self.subTest(error=type(failure).__name__), \
+                    patch.object(sc.config, "gateway_key", return_value="test"), \
+                    patch.object(sc.config, "CAMPAIGN_TEXT_TIMEOUT_S", 300), \
+                    patch.object(sc.gateway.urllib.request, "urlopen",
+                                 side_effect=[failure, io.BytesIO(body)]) as urlopen:
+                result = sc.days_batches(sc.record_for_prompt(agent_row()), context_payload(),
+                                         settings, [(5, "2026-12-27", "Sunday", slot)])
+                self.assertEqual(result, [day])
+                self.assertEqual([call.kwargs["timeout"] for call in urlopen.call_args_list], [300, 300])
+
     def test_a_day_that_never_passes_stops_after_three_attempts_and_writes_nothing(self):
         model = FakeModel(bad_first_attempt=set(), always_bad=True)
         sc._ask = model
@@ -269,10 +291,10 @@ class LoopTests(unittest.TestCase):
         sc.build(agent_row(), {"startDate": "2026-12-22"},
                  progress=stages.append, on_event=events.append)
         kinds = [event["type"] for event in events]
-        # Context and the outline come first, then one day at a time, in the order the
-        # model happened to finish them (workers run concurrently, so not day order).
+        # Day 1 opens the reader before the remaining days are written concurrently.
         self.assertEqual(kinds[:2], ["context", "outline"])
         days = [event["day"] for event in events if event["type"] == "day"]
+        self.assertEqual(days[0]["day"], 1)
         # Day 2 is emitted twice: once as written, once again after the QA repair.
         self.assertEqual(sorted({day["day"] for day in days}), list(range(1, 8)))
         self.assertEqual(len(days), 8)

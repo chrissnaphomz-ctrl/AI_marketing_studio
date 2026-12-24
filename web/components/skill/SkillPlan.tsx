@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { AgentPayload, SkillCampaign, SkillDay, SkillSlot } from "@/lib/types";
 import { Alert, Disclosure, Panel, Skeleton } from "@/components/ui";
@@ -67,7 +67,10 @@ function Elapsed() {
 }
 
 /** A day as the stream carries it: exactly the stored shape, plus the repair marker. */
-type DraftDay = SkillDay & { repaired?: boolean };
+type DraftDay = SkillDay & {
+  previewImage?: "generating" | "failed" | null;
+  previewImagePieceId?: string;
+};
 
 type JobResult = {
   stage?: string;
@@ -189,46 +192,51 @@ function CampaignHeader({
 
 function WeekCalendar({
   days,
+  slots,
   selectedDay,
   completed,
   onSelect,
 }: {
   days: SkillDay[];
+  slots?: SkillSlot[];
   selectedDay: number;
   completed: Set<number>;
   onSelect: (day: number) => void;
 }) {
+  const numbers = slots ? Array.from({ length: PLAN_DAYS }, (_, index) => index + 1) : days.map((day) => day.day);
   return (
     <nav
       aria-label="Campaign days"
       className="sticky top-[calc(var(--header-h)-1px)] z-20 border-b border-line bg-card/95 px-3 py-2 backdrop-blur sm:px-5"
     >
-      <div role="tablist" aria-label="Seven-day campaign calendar" className="scroll-x flex gap-1 pb-1 lg:grid lg:grid-cols-7 lg:overflow-visible lg:[mask-image:none]">
-        {days.map((day) => {
-          const selected = day.day === selectedDay;
-          const done = completed.has(day.day);
+      <div className="scroll-x flex gap-1 pb-1 @4xl:grid @4xl:grid-cols-7 @4xl:overflow-visible @4xl:[mask-image:none]">
+        {numbers.map((number) => {
+          const day = days.find((item) => item.day === number);
+          const slot = slots?.find((item) => item.day === number);
+          const format = day?.format ?? slot?.format;
+          const selected = number === selectedDay;
+          const done = completed.has(number);
           return (
             <button
-              key={day.day}
+              key={number}
               type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls={`skill-day-${day.day}`}
-              onClick={() => onSelect(day.day)}
-              className={`group min-h-[74px] min-w-[116px] rounded-control border px-3 py-2 text-left transition-colors lg:min-w-0 ${
+              aria-pressed={selected}
+              disabled={!day}
+              onClick={() => onSelect(number)}
+              className={`group min-h-[74px] min-w-[116px] rounded-control border px-3 py-2 text-left transition-colors @4xl:min-w-0 ${
                 selected
                   ? "border-accentsoft/55 bg-accent/15"
-                  : "border-transparent hover:border-line hover:bg-card2/60"
+                  : "border-transparent enabled:hover:border-line enabled:hover:bg-card2/60 disabled:text-muted"
               }`}
             >
               <span className="flex items-center justify-between gap-2">
                 <span className={`text-eyebrow font-medium tracking-[0.1em] uppercase ${selected ? "text-accentsoft" : "text-muted"}`}>
-                  {day.weekday?.slice(0, 3) || `Day ${day.day}`}
+                  Day {number}
                 </span>
-                {done ? <span className="flex h-4 w-4 items-center justify-center rounded-full bg-good text-[10px] font-bold text-background">✓</span> : <FormatIcon format={day.format} className={selected ? "text-accentsoft" : "text-muted"} />}
+                {done ? <span className="flex h-4 w-4 items-center justify-center rounded-full bg-good text-[10px] font-bold text-background">✓</span> : format && <FormatIcon format={format} className={selected ? "text-accentsoft" : "text-muted"} />}
               </span>
-              <span className="mt-1 block text-meta font-semibold">{shortDate(day.date)}</span>
-              <span className="mt-0.5 block truncate text-eyebrow text-muted">{FORMAT_LABEL[day.format] ?? titleCase(day.format)}</span>
+              <span className="mt-1 block text-meta font-semibold">{day ? shortDate(day.date) : slot ? "Writing…" : "Queued"}</span>
+              {format && <span className="mt-0.5 block truncate text-eyebrow text-muted">{FORMAT_LABEL[format] ?? titleCase(format)}</span>}
             </button>
           );
         })}
@@ -244,10 +252,11 @@ function DaySummary({
 }: {
   day: SkillDay;
   completed: boolean;
-  onToggleComplete: () => void;
+  onToggleComplete?: () => void;
 }) {
+  const titleId = useId();
   return (
-    <section id={`skill-day-${day.day}`} aria-labelledby={`skill-day-${day.day}-title`} className="border-b border-line/70 px-4 py-5 sm:px-6">
+    <section aria-labelledby={titleId} className="border-b border-line/70 px-4 py-5 sm:px-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-meta text-muted">
@@ -255,7 +264,7 @@ function DaySummary({
             <span aria-hidden>·</span>
             <span>{day.weekday}, {formatDate(day.date, { month: "long", day: "numeric" })}</span>
           </div>
-          <h3 id={`skill-day-${day.day}-title`} className="mt-2 max-w-[44ch] text-2xl leading-tight font-semibold tracking-tight">
+          <h3 id={titleId} className="mt-2 max-w-[44ch] text-2xl leading-tight font-semibold tracking-tight">
             {day.concept}
           </h3>
           <p className="mt-2 max-w-[72ch] text-body leading-relaxed text-muted">{day.objective}</p>
@@ -267,14 +276,14 @@ function DaySummary({
             </span>
           </div>
         </div>
-        <button
+        {onToggleComplete && <button
           type="button"
           onClick={onToggleComplete}
           aria-pressed={completed}
           className={`btn h-11 shrink-0 px-4 text-meta lg:h-9 ${completed ? "border border-good/35 bg-good/10 text-good" : "btn-primary"}`}
         >
           {completed ? "✓ Completed" : "Mark complete"}
-        </button>
+        </button>}
       </div>
     </section>
   );
@@ -421,12 +430,12 @@ export function SkillPlan({
   }, []);
 
   /** The stored plan is the only thing the rest of the page reads once it exists. */
-  const refreshStored = useCallback(async () => {
+  const refreshStored = useCallback(async (clearDraft = false) => {
     try {
       const data = await api.skillCampaign(agent.id);
       if (active.current) {
         apply(data);
-        resetDraft();
+        if (clearDraft) resetDraft();
       }
     } catch (exc) {
       if (active.current) setError(exc instanceof Error ? exc.message : String(exc));
@@ -459,7 +468,7 @@ export function SkillPlan({
           // keep polling until the job says `done`.
           savedSeen = true;
           setSaved(true);
-          await refreshStored();
+          await refreshStored(true);
         }
         if (result?.context) setDraftContext(result.context);
         if (result?.outline?.length) setDraftSlots(result.outline);
@@ -472,7 +481,7 @@ export function SkillPlan({
           setSaved(false);
           setFailure(null);
           closeStream();
-          await refreshStored();
+          await refreshStored(true);
           return;
         }
         timer.current = setTimeout(tick, POLL_MS);
@@ -499,7 +508,7 @@ export function SkillPlan({
     closeStream();
     const events = new EventSource(api.skillCampaignStreamUrl(agent.id, jobId));
     source.current = events;
-    /** Any frame proves the transport works; cancels a pending fallback and re-arms it. */
+    /** A frame confirms the transport is delivering progress. */
     const touched = () => {
       if (idle.current) {
         clearTimeout(idle.current);
@@ -524,17 +533,17 @@ export function SkillPlan({
     });
     on<{ context: SkillCampaign["context"] }>("context", ({ context }) => setDraftContext(context));
     on<{ slots: SkillSlot[] }>("outline", ({ slots }) => setDraftSlots(slots));
-    on<{ day: SkillDay; repaired?: boolean }>("day", ({ day, repaired }) => {
+    on<{ day: DraftDay }>("day", ({ day }) => {
       setDraftDays((current) => [
         ...current.filter((item) => item.day !== day.day),
-        { ...day, repaired: Boolean(repaired) },
+        day,
       ].sort((a, b) => a.day - b.day));
     });
     // `saved` arrives before the artwork does, so the finished copy can be read while
     // GPT Image keeps working. `done` follows once every visual has settled.
     on("saved", () => {
       setSaved(true);
-      void refreshStored();
+      void refreshStored(true);
     });
     on<{ passed?: boolean }>("done", () => {
       closeStream();
@@ -542,7 +551,7 @@ export function SkillPlan({
       setStage(null);
       setSaved(false);
       setFailure(null);
-      void refreshStored();
+      void refreshStored(true);
     });
     on<{ error?: string; report?: SkillCampaign["qa"] }>("failed", ({ error: message, report }) => {
       closeStream();
@@ -555,15 +564,16 @@ export function SkillPlan({
     // The server ends each connection after half a minute (a run outlives it) and the
     // browser reconnects on its own, so an error is not proof the stream is unusable.
     // Only a stretch with no frames at all falls back to polling the job row.
-    events.onerror = () => {
-      if (!active.current) return;
-      touched();
+    const pollIfSilent = () => {
+      if (!active.current || idle.current) return;
       idle.current = setTimeout(() => {
         idle.current = null;
         closeStream();
         if (active.current) poll(jobId);
       }, 12000);
     };
+    events.onerror = pollIfSilent;
+    pollIfSilent();
   }, [agent.id, closeStream, poll, refreshStored]);
 
   const watchImage = useCallback((jobId: string, day?: number, pieceId?: string) => {
@@ -687,9 +697,11 @@ export function SkillPlan({
     setFailure(null);
     setRunning(true);
     setStage("Starting");
+    setSelectedDay(1);
     resetDraft();
     try {
       const result = await api.makeSkillCampaign(agent.id, { refresh });
+      if (!active.current) return;
       if ("jobId" in result && result.jobId) watch(result.jobId);
       else if ("campaign" in result) {
         setCampaign(result.campaign);
@@ -699,6 +711,7 @@ export function SkillPlan({
         setStage(null);
       }
     } catch (exc) {
+      if (!active.current) return;
       setRunning(false);
       setStage(null);
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -715,6 +728,7 @@ export function SkillPlan({
         refresh,
         quality: "medium",
       });
+      if (!active.current) return;
       if ("jobId" in result && result.jobId) {
         watchImage(result.jobId, day, pieceId);
       } else if ("campaign" in result) {
@@ -723,6 +737,7 @@ export function SkillPlan({
         setImageStage(null);
       }
     } catch (exc) {
+      if (!active.current) return;
       setImageBusy(null);
       setImageStage(null);
       setImageError(exc instanceof Error ? exc.message : String(exc));
@@ -777,28 +792,10 @@ export function SkillPlan({
       });
   }, [agent.id, automaticImages, campaign, imageBusy, running, watchImage]);
 
-  /**
-   * The draft week as a grid that exists before any of it does: seven numbered cells
-   * from the first frame, each one filling in when its outline slot arrives and again
-   * when its copy does. Someone who has just started a run sees the shape of what is
-   * coming instead of a spinner with no end.
-   */
-  const draftTimeline = useMemo(() => {
-    const written = new Map(draftDays.map((day) => [day.day, day]));
-    const slots = new Map(draftSlots.map((slot) => [slot.day, slot]));
-    const numbers = new Set<number>(
-      Array.from({ length: PLAN_DAYS }, (_, index) => index + 1),
-    );
-    for (const number of written.keys()) numbers.add(number);
-    for (const number of slots.keys()) numbers.add(number);
-    return [...numbers].sort((a, b) => a - b).map((number) => ({
-      number,
-      slot: slots.get(number) ?? null,
-      written: written.get(number) ?? null,
-    }));
-  }, [draftDays, draftSlots]);
-
-  const activeDay = useMemo(() => campaign?.days.find((day) => day.day === selectedDay) ?? campaign?.days[0], [campaign, selectedDay]);
+  const showDraft = (running && !saved) || (draftDays.length > 0 && !error);
+  const visibleDays = showDraft ? draftDays : campaign?.days ?? [];
+  const activeDay = visibleDays.find((day) => day.day === selectedDay) ?? visibleDays[0];
+  const activeDraft = showDraft ? draftDays.find((day) => day.day === activeDay?.day) : undefined;
   const stageFailures = [
     { label: "Context", attempts: failure?.contextAttempts },
     { label: "Outline", attempts: failure?.outlineAttempts },
@@ -807,7 +804,7 @@ export function SkillPlan({
   ].flatMap(({ label, attempts }) => (attempts ?? []).map((attempt) => ({ label, ...attempt })));
 
   return (
-    <Panel id="skill-plan">
+    <Panel id={`skill-plan-${agent.id}`} className="@container">
       {!campaign && (
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line/70 px-4 py-4 sm:px-6">
           <div><p className="text-eyebrow tracking-[0.14em] text-accentsoft uppercase">Marketing studio</p><h2 className="mt-1 text-heading font-semibold">Seven-day campaign</h2><p className="mt-1 max-w-[58ch] text-meta text-muted">A focused publishing plan built from your profile, proof points, and campaign skills.</p></div>
@@ -863,61 +860,6 @@ export function SkillPlan({
               />
             </div>
           </div>
-          {!saved && (
-            <div className="px-4 pb-4 sm:px-6">
-              {draftContext?.positioning && (
-                <p className="mb-3 max-w-[72ch] text-eyebrow leading-relaxed text-muted">
-                  <span className="font-medium text-foreground/70">Positioning:</span> {draftContext.positioning}
-                </p>
-              )}
-              <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {draftTimeline.map(({ number, slot, written }) =>
-                  written ? (
-                    <li key={`draft-${number}`} className="rounded-control border border-accentsoft/35 bg-accent/10 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-eyebrow text-muted">
-                        <span className="font-medium tracking-[0.1em] uppercase">Day {number}{written.weekday ? ` · ${written.weekday.slice(0, 3)}` : ""}</span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <FormatIcon format={written.format} />
-                          {FORMAT_LABEL[written.format] ?? titleCase(written.format)}
-                          {written.repaired ? " · revised" : ""}
-                        </span>
-                      </div>
-                      <p className="mt-1.5 text-meta font-semibold">{written.concept}</p>
-                      {written.objective && <p className="mt-1 text-eyebrow leading-relaxed text-muted">{written.objective}</p>}
-                      {written.placements?.[0]?.caption && (
-                        <p className="mt-2 line-clamp-3 border-t border-line/60 pt-2 text-eyebrow leading-relaxed text-muted">{written.placements[0].caption}</p>
-                      )}
-                    </li>
-                  ) : slot ? (
-                    <li key={`pending-${number}`} className="rounded-control border border-dashed border-line/80 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-eyebrow text-muted">
-                        <span className="font-medium tracking-[0.1em] uppercase">Day {number}</span>
-                        <span>{FORMAT_LABEL[slot.format] ?? titleCase(slot.format)}</span>
-                      </div>
-                      <p className="mt-1.5 text-meta text-muted/80">{slot.concept}</p>
-                      <p className="mt-1 animate-pulse text-eyebrow text-muted">Writing…</p>
-                    </li>
-                  ) : (
-                    // Before the outline arrives there is no concept to name, so the cell
-                    // holds the day number and says it is waiting rather than sitting blank.
-                    <li key={`queued-${number}`} className="rounded-control border border-dashed border-line/60 p-3">
-                      <div className="flex items-center justify-between gap-2 text-eyebrow text-muted">
-                        <span className="font-medium tracking-[0.1em] uppercase">Day {number}</span>
-                        <span className="text-muted/70">Queued</span>
-                      </div>
-                      <div className="mt-2 space-y-1.5">
-                        <Skeleton className="h-2.5 w-3/4" />
-                        <Skeleton className="h-2.5 w-1/2" />
-                      </div>
-                    </li>
-                  ),
-                )}
-              </ol>
-              <p className="mt-3 text-eyebrow text-muted">
-                Draft — the plan is saved only after its quality gates pass.
-              </p>
-            </div>
-          )}
         </div>
       )}
 
@@ -931,22 +873,42 @@ export function SkillPlan({
         </div>
       )}
 
-      {campaign && activeDay && (
+      {(campaign || showDraft) && (
+        <WeekCalendar days={visibleDays} slots={showDraft ? draftSlots : undefined} selectedDay={activeDay?.day ?? selectedDay}
+          completed={showDraft ? new Set() : completed} onSelect={setSelectedDay} />
+      )}
+      {showDraft && (
+        <p className="border-b border-line/70 px-4 py-3 text-meta text-muted sm:px-6">
+          {activeDay ? "Draft preview · The campaign is saved after the full week passes review." :
+            draftContext?.positioning || "Day 1 will open here as soon as its draft is ready."}
+        </p>
+      )}
+      {activeDay && (
         <>
-          <WeekCalendar days={campaign.days} selectedDay={activeDay.day} completed={completed} onSelect={setSelectedDay} />
-          <DaySummary day={activeDay} completed={completed.has(activeDay.day)} onToggleComplete={() => toggleComplete(activeDay.day)} />
+          <DaySummary day={activeDay} completed={!showDraft && completed.has(activeDay.day)}
+            onToggleComplete={showDraft ? undefined : () => toggleComplete(activeDay.day)} />
           <DayWorkspace
             key={activeDay.day}
             day={activeDay}
-            campaign={campaign}
+            context={showDraft ? draftContext : campaign?.context ?? null}
+            objective={campaign?.campaign.objective}
             agent={agent}
-            imageBusy={imageBusy}
-            automaticImages={automaticImages}
-            imageStage={imageStage}
-            imageError={imageError}
-            onGenerateImage={generateImage}
+            imageBusy={showDraft
+              ? activeDraft?.previewImage === "generating" && activeDraft.previewImagePieceId
+                ? { day: activeDay.day, pieceId: activeDraft.previewImagePieceId } : null
+              : imageBusy}
+            automaticImages={!showDraft && automaticImages}
+            imageStage={showDraft ? null : imageStage}
+            imageError={showDraft
+              ? activeDraft?.previewImage === "failed" ? "Day 1 artwork could not be generated." : null
+              : imageError}
+            onGenerateImage={showDraft ? undefined : generateImage}
           />
+        </>
+      )}
 
+      {campaign && !showDraft && (
+        <>
           <div className="space-y-4 border-t border-line px-4 py-5 sm:px-6">
             {campaign.sequences.map((sequence, index) => (
               <Disclosure key={`${sequence.name}-${index}`} summary={`Email sequence (${sequence.emails.length})`} meta={sequence.name}>

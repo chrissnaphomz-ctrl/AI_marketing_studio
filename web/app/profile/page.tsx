@@ -4,10 +4,13 @@ import { AgentProfile } from "@/components/AgentProfile";
 
 export const dynamic = "force-dynamic";
 
-export default async function ProfilePage() {
-  // Server-rendered first paint; everything interactive lives in the client
-  // component. A failure here must not 500 the page -- the profile is additive.
-  const initial = await api.currentAgent().catch(() => ({ agent: null }));
+export default async function ProfilePage({ searchParams }: PageProps<"/profile">) {
+  const { agent: requested } = await searchParams;
+  const ids = Array.isArray(requested) ? [...new Set(requested)].filter(Boolean) : requested ? [requested] : [];
+  const panels = await Promise.allSettled(
+    ids.length ? ids.map((id) => api.currentAgent(id)) : requested === undefined ? [api.currentAgent()] : [],
+  );
+  const initial = panels.flatMap((panel) => panel.status === "fulfilled" && panel.value.agent ? [panel.value.agent] : []);
 
   return (
     <main className="flex min-h-dvh flex-1 flex-col">
@@ -24,7 +27,7 @@ export default async function ProfilePage() {
           <span aria-hidden className="text-line">
             /
           </span>
-          <span className="text-meta font-medium">Your profile</span>
+          <span className="text-meta font-medium">Agent profiles</span>
         </div>
       </header>
 
@@ -34,7 +37,7 @@ export default async function ProfilePage() {
        * stretches to the full width.
        */}
       <div className="mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-        <AgentProfile initial={initial.agent} />
+        <AgentProfile initial={initial} unavailable={ids.length > initial.length} />
       </div>
     </main>
   );

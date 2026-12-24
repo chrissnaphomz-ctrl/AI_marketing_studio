@@ -3,9 +3,9 @@
 `api/app.py` exposes the production background-job routes and an optional synchronous
 sandbox route behind `AMS_SANDBOX` for pipeline development.
 
-The pipeline is staged rather than one prompt, because one prompt for seven days of
-copy with media prompts exceeds `TEXT_TIMEOUT_S` (120 s) long before it hits the token
-budget: context -> one call per day -> the email sequence -> the playbooks. Each stage
+The pipeline uses separate requests for context, each day, the email sequence, and the
+playbooks. This lets the reader see each day before the full plan is ready and lets a
+slow request retry without repeating the other days. Each stage
 loads its slice of the skill text (`api/skill_roster.py`) and the agent record with the
 two contact fields removed.
 
@@ -291,13 +291,17 @@ def _parse_reply(reply: str, stage: str) -> dict:
 
 def _ask(stage: str, system: str, user: str, max_tokens: int = MAX_TOKENS) -> dict:
     started = time.time()
-    reply = gateway.chat(
-        [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        model=MODEL,
-        temperature=TEMPERATURE,
-        max_tokens=max_tokens,
-        reasoning_effort="low",
-    )
+    try:
+        reply = gateway.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            model=MODEL,
+            temperature=TEMPERATURE,
+            max_tokens=max_tokens,
+            reasoning_effort="low",
+            timeout_s=config.CAMPAIGN_TEXT_TIMEOUT_S,
+        )
+    except gateway.GatewayTimeout as exc:
+        raise gateway.GatewayTimeout(f"{stage.capitalize()}: {exc}") from exc
     data = _parse_reply(reply, stage)
     print(f"[sandbox] {stage}: {len(reply)} chars in {time.time() - started:.1f}s", flush=True)
     return data
@@ -557,6 +561,18 @@ def _day_of(path: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def day_issues(day: dict, index: int, agent_row: dict, channels: list[str], slot: dict) -> list[skill_qa.Issue]:
+    path = f"day-{index}"
+    issues = skill_qa.validate_day(day, index, channels)
+    issues += skill_qa.check_facts(day, agent_row, path)
+    issues += skill_qa.lint_text(skill_qa._day_text(day), path)
+    if slot.get("format") and day.get("format") != slot.get("format"):
+        issues.append(skill_qa.Issue(path, f"format {day.get('format')!r} ignores the outline ({slot.get('format')!r})"))
+    if slot.get("objective") and day.get("objective") != slot.get("objective"):
+        issues.append(skill_qa.Issue(path, f"objective {day.get('objective')!r} ignores the outline"))
+    return issues
+
+
 def _per_day_issues(days: list[dict], agent_row: dict, channels: list[str],
                     offer_name: str, slots: list[dict]) -> dict[int, list[skill_qa.Issue]]:
     """Group every deterministic finding by the day it belongs to.
@@ -570,17 +586,10 @@ def _per_day_issues(days: list[dict], agent_row: dict, channels: list[str],
     found: list[skill_qa.Issue] = []
     deviation: dict[str, int] = {}
     for index, day in enumerate(days, 1):
-        found += skill_qa.validate_day(day, index, channels)
-        found += skill_qa.check_facts(day, agent_row, f"day-{index}")
-        found += skill_qa.lint_text(skill_qa._day_text(day), f"day-{index}")
         slot = slots[index - 1] if index - 1 < len(slots) else {}
+        found += day_issues(day, index, agent_row, channels, slot)
         if slot.get("format") and day.get("format") != slot.get("format"):
             deviation.setdefault(str(day.get("format")), index)
-            found.append(skill_qa.Issue(f"day-{index}",
-                                        f"format {day.get('format')!r} ignores the outline ({slot.get('format')!r})"))
-        if slot.get("objective") and day.get("objective") != slot.get("objective"):
-            found.append(skill_qa.Issue(f"day-{index}",
-                                        f"objective {day.get('objective')!r} ignores the outline"))
     for issue in skill_qa.check_distinctness(days, offer_name):
         match = re.search(r"format '([^']+)'", issue.message)
         if match and match.group(1) in deviation:
@@ -649,8 +658,12 @@ def _generate_days(record: dict, context: dict, settings: dict,
     and every finished day is emitted at once — that is what makes the week readable
     while the rest of it is still being written.
     """
-    results: dict[int, dict] = {}
-    items = list(zip(dates, slots))
+    (first, first_slot), *items = zip(dates, slots)
+    first_day = _write_day(record, context, settings, first, first_slot)
+    results = {first[0]: first_day}
+    _emit(on_event, {"type": "day", "day": first_day})
+    total = len(dates)
+    _progress(progress, f"days 1 of {total}")
     workers = max(1, min(DAY_WORKERS, len(items)))
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="campaign-day") as pool:
         futures = {pool.submit(_write_day, record, context, settings, item, slot): item[0]
@@ -660,7 +673,7 @@ def _generate_days(record: dict, context: dict, settings: dict,
             day = future.result()
             results[number] = day
             _emit(on_event, {"type": "day", "day": day})
-            _progress(progress, f"days {len(results)} of {len(items)}")
+            _progress(progress, f"days {len(results)} of {total}")
     return [results[number] for number in sorted(results)]
 
 

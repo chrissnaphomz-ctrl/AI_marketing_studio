@@ -10,6 +10,7 @@ services:
       API_TEST_KEY: ${API_TEST_KEY}
       MONID_API_KEY: ${MONID_API_KEY}
       SEARXNG_URL: http://searxng:8080
+      AMS_CAMPAIGN_TEXT_TIMEOUT: ${AMS_CAMPAIGN_TEXT_TIMEOUT:-300}
     ports:
       - "8000:8000"
     volumes:

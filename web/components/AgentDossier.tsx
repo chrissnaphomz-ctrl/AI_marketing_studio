@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { AgentDossier } from "@/lib/types";
 import { Disclosure, Panel, PanelHead, StatusChip } from "./ui";
 
@@ -267,6 +267,7 @@ export function DossierPanel({
   onBuild: (refresh: boolean) => void;
 }) {
   const [showSources, setShowSources] = useState(false);
+  const id = useId();
 
   const sections = useMemo(() => {
     if (!dossier) return [];
@@ -338,7 +339,7 @@ export function DossierPanel({
   const coverage = Math.round((dossier.fetched / Math.max(dossier.searched, 1)) * 100);
 
   return (
-    <Panel id="public-record">
+    <Panel id={`${id}-public-record`}>
       <div className="relative">
         <div
           aria-hidden
@@ -375,7 +376,7 @@ export function DossierPanel({
           return (
             <div
               key={section.id}
-              id={`dossier-${section.id}`}
+              id={`${id}-dossier-${section.id}`}
               className={`scroll-mt-[calc(var(--header-h)+8px)] px-4 py-4 sm:px-6 ${isNotEstablished ? "bg-card2/40" : ""}`}
             >
               {section.id !== "summary" && section.id !== "overview" && (

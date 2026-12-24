@@ -16,7 +16,7 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -369,7 +369,18 @@ def agent_current() -> dict:
     presence pull showed an idle "Pull my profile" button over a live job, and
     pressing it again bought the scrape a second time.
     """
-    row = store.current_agent()
+    return _agent_panel(store.current_agent())
+
+
+@app.get("/api/agents/{agent_id}")
+def get_agent_panel(agent_id: str) -> dict:
+    row = store.get_agent(agent_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="agent not found")
+    return _agent_panel(row)
+
+
+def _agent_panel(row: dict | None) -> dict:
     agent = agent_payload(row) if row else None
     job = store.running_enrich_job(row["id"]) if row else None
     dossier_job = store.running_dossier_job(row["id"]) if row else None
@@ -1641,7 +1652,7 @@ class SkillCampaignImageRequest(BaseModel):
 
 
 class SkillCampaignImagesRequest(BaseModel):
-    """Generate the missing non-reel visuals as one automatic batch.
+    """Generate the missing still visuals as one automatic batch.
 
     `lead_only` asks for one visual per day (the cover slide, first frame, static or
     post) and leaves a day's extra pieces to `POST /days/{n}/image`, which is what the
@@ -1738,10 +1749,11 @@ def stream_skill_campaign(agent_id: str, jobId: str) -> StreamingResponse:
     - `stage`   `{stage, progress}` — the current step, including artwork counts
     - `context` `{context}`         — the positioning the days are written against
     - `outline` `{slots}`           — every day's concept, before any copy exists
-    - `day`     `{day}`             — one finished day; `repaired: true` after QA
+    - `day`     `{day}`             — a preview of one day, updated when its artwork
+                                      arrives or its copy is revised
     - `saved`   `{days}`            — the plan passed its gates and is stored; artwork
                                       keeps generating and the stored plan refreshes
-    - `done`    `{days, media}`     — the run finished (artwork included)
+    - `done`    `{days, media}`     — the copy build finished; remaining artwork has its own job
     - `failed`  `{error, report}`   — nothing was saved
     - `end`     `{reason}`          — this connection reached `STREAM_SECONDS`; the client
                                       reconnects and the route replays whatever it missed
@@ -1766,7 +1778,7 @@ def stream_skill_campaign(agent_id: str, jobId: str) -> StreamingResponse:
         return len(campaign.get("days") or []) if isinstance(campaign, dict) else 0
 
     async def stream():
-        seen_days: set[int] = set()
+        seen_days: dict[int, dict] = {}
         seen_context = seen_outline = seen_saved = False
         last_stage = None
         last_ping = time.time()
@@ -1789,8 +1801,8 @@ def stream_skill_campaign(agent_id: str, jobId: str) -> StreamingResponse:
                 yield frame("outline", {"slots": result["outline"]})
             for day in result.get("draftDays") or []:
                 number = day.get("day") if isinstance(day, dict) else None
-                if isinstance(number, int) and number not in seen_days:
-                    seen_days.add(number)
+                if isinstance(number, int) and day != seen_days.get(number):
+                    seen_days[number] = day
                     yield frame("day", {"day": day,
                                         "repaired": bool(day.get("repaired"))})
             if result.get("saved") and not seen_saved:
@@ -1832,8 +1844,9 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
     once, after the gates pass.
     """
     draft: dict[str, Any] = {"context": None, "outline": [], "days": {}}
-    state = {"stage": "Reading the profile", "progress": 0.02, "saved": False}
-    lock = threading.Lock()
+    state = {"stage": "Reading the profile", "progress": 0.02, "saved": False, "closed": False}
+    lock = threading.RLock()
+    early_image: tuple[dict, Future[dict]] | None = None
 
     def publish(**changes: Any) -> None:
         with lock:
@@ -1862,21 +1875,55 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
         publish(stage=stage, progress=round(fraction, 3))
 
     def on_event(event: dict) -> None:
+        nonlocal early_image
         kind = event.get("type")
-        if kind == "context":
-            draft["context"] = event.get("context")
+        with lock:
+            if kind == "context":
+                draft["context"] = event.get("context")
+            elif kind == "outline":
+                draft["outline"] = event.get("slots") or []
+            elif kind == "day":
+                day = event.get("day") or {}
+                number = day.get("day")
+                if not isinstance(number, int) or not 1 <= number <= len(draft["outline"]):
+                    return
+                slot = draft["outline"][number - 1]
+                channels = settings.get("channels") or ["instagram", "facebook", "linkedin", "email"]
+                if skill_campaign.day_issues(day, number, row, channels, slot):
+                    # Keep incomplete or unverified copy out of the full-day reader.
+                    return
+                preview = {**day, "repaired": bool(event.get("repaired")),
+                           "media": day.get("media") or [], "checklist": day.get("checklist") or []}
+                draft["days"][number] = preview
+                if number == 1 and early_image is None:
+                    try:
+                        request = _skill_image_request(agent_id, {"context": draft["context"]}, day, None)
+                    except ValueError:
+                        pass
+                    else:
+                        preview["previewImage"] = "generating"
+                        preview["previewImagePieceId"] = request["pieceId"]
+                        # A build-specific file keeps the last saved artwork safe on rebuild.
+                        renderer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="campaign-cover")
+                        future = renderer.submit(_render_skill_campaign_asset, agent_id, request,
+                                                 build_id=job_id)
+                        renderer.shutdown(wait=False)
+                        early_image = (request, future)
+
+                        def image_ready(result: Future[dict]) -> None:
+                            with lock:
+                                if state["closed"] or state["saved"] or draft["days"].get(1) is not preview:
+                                    return
+                                try:
+                                    asset = result.result()
+                                except Exception:  # the copy stays readable and the saved job reports the failure
+                                    draft["days"][1] = {**preview, "previewImage": "failed"}
+                                else:
+                                    draft["days"][1] = {**preview, "previewImage": None, "generatedMedia": [asset]}
+                                publish()
+
+                        future.add_done_callback(image_ready)
             publish()
-        elif kind == "outline":
-            draft["outline"] = event.get("slots") or []
-            publish()
-        elif kind == "day":
-            day = event.get("day") or {}
-            number = day.get("day")
-            if isinstance(number, int) and number > 0:
-                if event.get("repaired"):
-                    day = {**day, "repaired": True}
-                draft["days"][number] = day
-                publish()
 
     publish()
     row = store.get_agent(agent_id)
@@ -1887,6 +1934,8 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
     try:
         campaign = skill_campaign.build(row, settings, progress=progress, on_event=on_event)
     except skill_campaign.QAError as exc:
+        with lock:
+            state["closed"] = True
         # Nothing is stored. The whole report goes in `result` so the UI and a curl can see
         # which day failed and why, rather than a truncated sentence in `error`.
         report = exc.report or {}
@@ -1909,6 +1958,8 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
                          error=error)
         return
     except Exception as exc:      # noqa: BLE001 - the job must record its own failure
+        with lock:
+            state["closed"] = True
         traceback.print_exc()
         store.update_job(job_id, "failed", error=str(exc)[:500])
         return
@@ -1925,16 +1976,21 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
         "startedAt": time.time(),
         "completedAt": None,
     }
-    # The QA-approved plan is durable before long-running image calls begin. A
-    # gateway failure can leave missing artwork, but never discard good copy.
-    store.set_agent_skill_campaign(agent_id, campaign)
-    # From here on the plan is real: drop the draft and announce it, so the reader
-    # sees day copy while the artwork is still being generated.
     with lock:
+        if early_image:
+            first = campaign["days"][0]
+            early_request, future = early_image
+            pieces = _skill_image_piece_ids(first)
+            if pieces:
+                request = _skill_image_request(agent_id, campaign, first, pieces[0])
+                if _same_skill_image(early_request, request) and future.done() and not future.exception():
+                    first["generatedMedia"] = [future.result()]
+                    campaign["mediaGeneration"]["generated"] = 1
+        store.set_agent_skill_campaign(agent_id, campaign)
         draft["context"] = None
         draft["outline"] = []
         draft["days"].clear()
-    publish(saved=True, stage="Saved the plan", progress=0.9)
+        publish(saved=True, stage="Saved the plan", progress=0.9)
 
     # The artwork is its own job. Running it inside this one kept the plan labelled
     # "building" for the whole image phase -- 204 s of a 377 s build -- when the copy was
@@ -1944,7 +2000,7 @@ def _run_skill_campaign(job_id: str, agent_id: str, settings: dict) -> None:
                      "leadOnly": True,
                      "campaignId": str((campaign.get("campaign") or {}).get("id") or "")}
     image_job_id = store.new_job("skill_campaign_images", None, None, image_request)
-    _spawn(image_job_id, _run_skill_campaign_images, image_job_id, agent_id, image_request)
+    _spawn(image_job_id, _run_skill_campaign_images, image_job_id, agent_id, image_request, early_image)
 
     store.update_job(job_id, "done", result={
         "stage": "Done",
@@ -1961,6 +2017,14 @@ def _skill_image_piece(day: dict, requested: str | None) -> dict:
     fmt = str(day.get("format") or "").lower()
     creative = day.get("creative") if isinstance(day.get("creative"), dict) else {}
     if fmt == "reel" or creative.get("reel"):
+        reel = creative.get("reel") or {}
+        scenes = reel.get("scenes") or []
+        if day.get("day") == 1 and scenes and requested in (None, "reel-cover"):
+            scene = scenes[0]
+            return {"pieceId": "reel-cover", "label": "Reel cover",
+                    "headline": scene.get("overlay") or reel.get("hook") or "",
+                    "copy": "", "prompt": scene.get("visual") or day.get("topic"),
+                    "negative": "", "size": "1024x1536", "aspect": "9:16"}
         raise ValueError("reels use the video storyboard and are not generated with the image model")
 
     if fmt == "carousel" or creative.get("carousel"):
@@ -2021,11 +2085,11 @@ def _skill_image_piece(day: dict, requested: str | None) -> dict:
 
 
 def _skill_image_piece_ids(day: dict) -> list[str]:
-    """Every reviewable non-reel output the default build should create."""
+    """Every still image the default build can create."""
     fmt = str(day.get("format") or "").lower()
     creative = day.get("creative") if isinstance(day.get("creative"), dict) else {}
     if fmt == "reel" or creative.get("reel"):
-        return []
+        return ["reel-cover"] if day.get("day") == 1 and (creative.get("reel") or {}).get("scenes") else []
     carousel = creative.get("carousel")
     if isinstance(carousel, dict):
         return [f"slide-{slide.get('n') or index}"
@@ -2040,7 +2104,7 @@ def _skill_image_piece_ids(day: dict) -> list[str]:
 
 
 def _skill_media_counts(campaign: dict) -> tuple[int, int]:
-    """Return (required, ready) for all non-reel pieces in a stored plan."""
+    """Return (required, ready) for all still visuals in a stored plan."""
     required = ready = 0
     for day in campaign.get("days") or []:
         if not isinstance(day, dict):
@@ -2178,7 +2242,8 @@ def _skill_image_prompt(day: dict, piece: dict, facts: dict, context: dict) -> s
                       "supporting line from the objective below, using only the supplied figures.")
     facts_block = _skill_image_fact_sheet(facts.get("portfolio") or {})
     piece_id = str(piece.get("pieceId") or "")
-    kind = ("carousel slide" if piece_id.startswith("slide-") else
+    kind = ("reel cover" if piece_id == "reel-cover" else
+            "carousel slide" if piece_id.startswith("slide-") else
             "vertical story frame" if piece_id.startswith("frame-") else
             "email header" if piece_id == "email" else
             "square social creative")
@@ -2208,7 +2273,7 @@ def _skill_image_prompt(day: dict, piece: dict, facts: dict, context: dict) -> s
 
 
 def _skill_image_request(agent_id: str, campaign: dict, day: dict,
-                         piece_id: str, quality: str = "medium") -> dict:
+                         piece_id: str | None, quality: str = "medium") -> dict:
     piece = _skill_image_piece(day, piece_id)
     campaign_id = str((campaign.get("campaign") or {}).get("id") or "campaign")
     number = int(day.get("day") or 0)
@@ -2221,8 +2286,12 @@ def _skill_image_request(agent_id: str, campaign: dict, day: dict,
             "quality": quality}
 
 
-def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
-    """Generate, validate, store and attach one campaign image."""
+def _same_skill_image(early: dict, final: dict) -> bool:
+    return all(early[key] == final[key] for key in ("day", "pieceId", "prompt", "size", "quality"))
+
+
+def _render_skill_campaign_asset(agent_id: str, request: dict, *, build_id: str | None = None) -> dict:
+    """Generate and validate one campaign image before attaching it to a plan."""
     blob = gateway.generate_image(request["prompt"], quality=request["quality"],
                                   size=request["size"])
     with Image.open(io.BytesIO(blob)) as image:
@@ -2233,11 +2302,11 @@ def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
     safe_agent = re.sub(r"[^A-Za-z0-9_-]+", "-", agent_id).strip("-") or "agent"
     safe_campaign = re.sub(r"[^A-Za-z0-9_-]+", "-", request["campaignId"]).strip("-") or "campaign"
     safe_piece = re.sub(r"[^A-Za-z0-9_-]+", "-", request["pieceId"]).strip("-") or "creative"
-    directory = config.DATA_DIR / "skill-campaigns" / safe_agent / safe_campaign / f"day-{request['day']}"
+    directory = config.DATA_DIR / "skill-campaigns" / safe_agent / (build_id or safe_campaign) / f"day-{request['day']}"
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / f"{safe_piece}.png"
     output.write_bytes(blob)
-    asset = {
+    return {
         "id": f"day-{request['day']}-{safe_piece}",
         "pieceId": request["pieceId"],
         "label": request["label"],
@@ -2252,6 +2321,8 @@ def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
         "createdAt": time.time(),
     }
 
+
+def _attach_skill_campaign_asset(agent_id: str, request: dict, asset: dict) -> dict:
     def attach(current: dict) -> bool:
         if str((current.get("campaign") or {}).get("id") or "") != request["campaignId"]:
             return False
@@ -2269,12 +2340,17 @@ def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
     return asset
 
 
+def _generate_skill_campaign_asset(agent_id: str, request: dict) -> dict:
+    return _attach_skill_campaign_asset(agent_id, request, _render_skill_campaign_asset(agent_id, request))
+
+
 def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
                                   missing_only: bool = False,
                                   lead_only: bool = False,
                                   quality: str = "medium",
-                                  progress_start: float = 0.92) -> dict:
-    """Generate the plan's non-reel visuals and publish each completion.
+                                  progress_start: float = 0.92,
+                                  early_image: tuple[dict, Future[dict]] | None = None) -> dict:
+    """Generate the plan's still visuals and publish each completion.
 
     A new plan has no assets. ``missing_only`` fills gaps without paying to replace
     artwork that is already ready.
@@ -2307,6 +2383,14 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
     ready_before = existing_count if missing_only else 0
     total = len(requests)
     if not total:
+        def finish_empty(current: dict) -> bool:
+            if current.get("campaign") != campaign.get("campaign") or not current.get("mediaGeneration"):
+                return False
+            current["mediaGeneration"].update(status="ready", attempted=target_total,
+                                              required=required_total, leadOnly=lead_only,
+                                              generated=existing_count, completedAt=time.time())
+            return True
+        store.update_agent_skill_campaign(agent_id, finish_empty)
         return {"attempted": target_total, "required": required_total,
                 "generated": existing_count, "failures": []}
 
@@ -2323,6 +2407,11 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
 
     generated: list[dict] = []
     failures: list[dict] = []
+
+    def generate(request: dict) -> dict:
+        if early_image and _same_skill_image(early_image[0], request):
+            return _attach_skill_campaign_asset(agent_id, request, early_image[1].result())
+        return _generate_skill_campaign_asset(agent_id, request)
 
     def save_progress(done: int) -> None:
         def mutate(current: dict) -> bool:
@@ -2349,7 +2438,7 @@ def _generate_default_skill_media(job_id: str, agent_id: str, campaign: dict, *,
     workers = min(config.CAMPAIGN_IMAGE_WORKERS, total)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="campaign-image") as pool:
         future_requests = {
-            pool.submit(_generate_skill_campaign_asset, agent_id, request): request
+            pool.submit(generate, request): request
             for request in requests
         }
         done = 0
@@ -2413,7 +2502,8 @@ def start_skill_campaign_images(agent_id: str,
     return {"jobId": job_id, "status": "queued"}
 
 
-def _run_skill_campaign_images(job_id: str, agent_id: str, request: dict) -> None:
+def _run_skill_campaign_images(job_id: str, agent_id: str, request: dict,
+                               early_image: tuple[dict, Future[dict]] | None = None) -> None:
     store.update_job(job_id, "running", result={
         "stage": "Preparing campaign visuals", "progress": 0.02, "saved": True,
     })
@@ -2432,7 +2522,7 @@ def _run_skill_campaign_images(job_id: str, agent_id: str, request: dict) -> Non
             missing_only=not bool(request.get("refresh")),
             lead_only=bool(request.get("leadOnly")),
             quality=str(request.get("quality") or "medium"),
-            progress_start=0.05,
+            progress_start=0.05, early_image=early_image,
         )
         store.update_job(job_id, "done", result={
             "stage": "Done", "progress": 1.0, "saved": True, "media": media,

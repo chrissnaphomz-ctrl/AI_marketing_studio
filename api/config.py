@@ -80,6 +80,8 @@ IMAGE_MODEL = os.environ.get("AMS_IMAGE_MODEL", "gpt-image-2")
 # would tie up the event loop, so edits run as background jobs.
 IMAGE_TIMEOUT_S = int(os.environ.get("AMS_IMAGE_TIMEOUT", "600"))
 TEXT_TIMEOUT_S = int(os.environ.get("AMS_TEXT_TIMEOUT", "120"))
+# Campaign stages send longer prompts and several day requests can queue at the gateway.
+CAMPAIGN_TEXT_TIMEOUT_S = int(os.environ.get("AMS_CAMPAIGN_TEXT_TIMEOUT", str(max(300, TEXT_TIMEOUT_S))))
 # Measured 2026-12-23: three at a time returns each visual in ~45 s; six at a time
 # returned two in half a minute and then ~285 s per piece, because the gateway serialises
 # image work past a narrow width. More workers do not shorten artwork here -- fewer

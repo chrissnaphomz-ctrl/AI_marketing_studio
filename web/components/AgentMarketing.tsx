@@ -16,7 +16,7 @@ export function AgentMarketing({
   waiting: string | null;
 }) {
   return (
-    <div id="campaign-workspace" className="scroll-mt-[calc(var(--header-h)+8px)]">
+    <div id={`campaign-workspace-${agent.id}`} className="scroll-mt-[calc(var(--header-h)+8px)]">
       <SkillPlan agent={agent} autoBuild={autoBuild} waiting={waiting} />
     </div>
   );

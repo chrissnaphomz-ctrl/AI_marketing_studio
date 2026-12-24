@@ -164,6 +164,15 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(body["campaign"]["campaign"]["agentName"], "Fixture Agent")
         self.assertIsNone(body["jobId"])
 
+    def test_a_panel_reads_its_agent_even_after_another_agent_becomes_current(self):
+        default = self.client.get("/api/agents/current").json()["agent"]
+        self.assertEqual(default["id"], "fixture-no-plan")
+        response = self.client.get(f"/api/agents/{self.agent_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["agent"]["id"], self.agent_id)
+        self.assertFalse(response.json()["agent"]["isCurrent"])
+        self.assertEqual(self.client.get("/api/agents/unknown").status_code, 404)
+
     def test_an_unknown_agent_is_a_404(self):
         response = self.client.get("/api/agents/does-not-exist/skill-campaign")
         self.assertEqual(response.status_code, 404)
@@ -234,6 +243,59 @@ class RouteTests(unittest.TestCase):
             self.store.set_agent_skill_campaign(
                 self.agent_id, fixture_campaign(self.agent_id)
             )
+            self._drop_jobs()
+
+    def test_day_one_artwork_is_readable_before_the_week_is_saved_and_is_reused(self):
+        from threading import Event
+        from unittest.mock import patch
+
+        campaign = fixture_campaign(self.agent_id)
+        first = campaign["days"][0]
+        artwork_published = Event()
+        original_update_job = self.store.update_job
+        job_id = self.store.new_job("skill_campaign", None, None, {"agentId": self.agent_id})
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        early_path = None
+
+        def update_job(id, status, **changes):
+            original_update_job(id, status, **changes)
+            draft = (changes.get("result") or {}).get("draftDays") or []
+            if id == job_id and draft and draft[0].get("generatedMedia"):
+                artwork_published.set()
+
+        def build(_row, _settings, *, progress, on_event):
+            nonlocal early_path
+            on_event({"type": "context", "context": campaign["context"]})
+            on_event({"type": "outline", "slots": campaign["outline"]})
+            on_event({"type": "day", "day": first})
+            if not artwork_published.wait(5):
+                raise RuntimeError("Day 1 artwork never reached the draft before the build finished")
+            result = self.store.get_job(job_id)["result"]
+            self.assertFalse(result.get("saved"))
+            day = result["draftDays"][0]
+            self.assertEqual(day["placements"], first["placements"])
+            early_path = day["generatedMedia"][0]["imageUrl"]
+            self.assertNotIn("generatedMedia", self.store.get_agent(self.agent_id)["skill_campaign"]["days"][0])
+            return campaign
+
+        try:
+            with patch.object(self.app_module.skill_campaign, "build", side_effect=build), \
+                    patch.object(self.app_module.skill_campaign, "day_issues", return_value=[]), \
+                    patch.object(self.app_module.gateway, "generate_image", return_value=png) as generate, \
+                    patch.object(self.store, "update_job", side_effect=update_job), \
+                    patch.object(self.app_module, "_spawn") as spawn:
+                self.app_module._run_skill_campaign(job_id, self.agent_id, {})
+                self.assertEqual(self.store.get_job(job_id)["status"], "done")
+                spawn.call_args.args[1](*spawn.call_args.args[2:])
+                generate.assert_called_once()
+            self.assertIsNotNone(early_path)
+            saved = self.store.get_agent(self.agent_id)["skill_campaign"]
+            self.assertEqual(saved["days"][0]["generatedMedia"][0]["imageUrl"], early_path)
+            self.assertEqual(saved["mediaGeneration"]["status"], "ready")
+        finally:
+            self.store.set_agent_skill_campaign(self.agent_id, fixture_campaign(self.agent_id))
             self._drop_jobs()
 
     def test_a_non_reel_piece_generates_and_is_attached_to_the_day(self):
@@ -407,6 +469,10 @@ class RouteTests(unittest.TestCase):
                         "context": {"positioning": "two closings a mile apart"},
                         "outline": [{"day": 1, "format": "static"}],
                         "draftDays": [day]}},
+            {"kind": "skill_campaign", "status": "running",
+             "request": {"agentId": self.agent_id},
+             "result": {"stage": "days 1 of 7", "progress": 0.3,
+                        "draftDays": [{**day, "generatedMedia": [{"imageUrl": "/media/lead.png"}]}]}},
             {"kind": "skill_campaign", "status": "done",
              "request": {"agentId": self.agent_id},
              "result": {"stage": "Done", "progress": 0.95, "days": 7, "passed": True,
@@ -418,12 +484,13 @@ class RouteTests(unittest.TestCase):
             self._drop_jobs()
 
         kinds = [kind for kind, _ in frames]
-        self.assertEqual(kinds, ["stage", "stage", "context", "outline", "day",
+        self.assertEqual(kinds, ["stage", "stage", "context", "outline", "day", "day",
                                  "stage", "saved", "done"])
         by_kind = {kind: data for kind, data in frames}
         self.assertEqual(by_kind["context"]["context"]["positioning"],
                          "two closings a mile apart")
         self.assertEqual(by_kind["day"]["day"]["day"], 1)
+        self.assertEqual(by_kind["day"]["day"]["generatedMedia"][0]["imageUrl"], "/media/lead.png")
         # `saved` reports the stored plan's size, not the draft's.
         self.assertEqual(by_kind["saved"]["days"], len(
             (self.store.get_agent(self.agent_id).get("skill_campaign") or {}).get("days") or []))
